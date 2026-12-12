@@ -20,7 +20,7 @@ by reproducible evidence:
   redundant bloat.
 - **Documentation:** accurate, concise `README.md`, `CONTRIBUTING.md`,
   `CHANGELOG.md`, platform support boundaries (Linux/macOS), and examples.
-- **Visual aids:** use Mermaid diagrams, SVGs, images, or terminal recordings
+- **Visual aids:** use images, videos, GIFs, SVGs, and Mermaid diagrams
   wherever they clarify architecture, sidecar/range fetch pipelines, or
   workflows as much as reasonably possible.
 - **Time/space complexity and performance:** measured GRIB decoding throughput,
