@@ -158,6 +158,7 @@ endif()
 
 ExternalProject_Add(eccodes_ep
     ${_eccodes_download_args}
+    PATCH_COMMAND ${PYTHON3_FOR_MEMFS} ${PROJECT_SOURCE_DIR}/tools/patch_eccodes.py <SOURCE_DIR>
     DEPENDS libaec_ep ecbuild_ep
     LIST_SEPARATOR |
     CMAKE_ARGS

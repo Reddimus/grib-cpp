@@ -39,13 +39,22 @@ codes_handle* make_handle_serialized(const void* msg, std::size_t len) {
 		const std::scoped_lock<std::mutex> lock(g_eccodes_init_mtx);
 		if (!g_eccodes_ready.load(std::memory_order_relaxed)) {
 			codes_handle* const h = codes_handle_new_from_message_copy(nullptr, msg, len);
-			if (h != nullptr) {
+			if (h != nullptr && codes_is_defined(h, "7777") != 0) {
 				g_eccodes_ready.store(true, std::memory_order_release);
 			}
 			return h;
 		}
 	}
 	return codes_handle_new_from_message_copy(nullptr, msg, len);
+}
+
+codes_handle* make_validated_handle(const void* msg, std::size_t len) {
+	codes_handle* const h = make_handle_serialized(msg, len);
+	if (h != nullptr && codes_is_defined(h, "7777") == 0) {
+		codes_handle_delete(h);
+		return nullptr;
+	}
+	return h;
 }
 
 std::uint32_t read_be32(std::string_view buf, std::size_t pos) noexcept {
@@ -226,7 +235,7 @@ Result<GribHandle> GribHandle::from_bytes(std::span<const std::byte> bytes) {
 	if (find_message(buf, 0, start, len) != ScanResult::Found) {
 		return std::unexpected(Error::decode("no complete GRIB message in buffer"));
 	}
-	codes_handle* h = make_handle_serialized(buf.data() + start, len);
+	codes_handle* h = make_validated_handle(buf.data() + start, len);
 	if (h == nullptr) {
 		return std::unexpected(Error::decode("codes_handle_new_from_message_copy failed"));
 	}
@@ -418,7 +427,7 @@ Result<std::optional<GribHandle>> GribFile::next() {
 	if (scan == ScanResult::End) {
 		return std::optional<GribHandle>{};
 	}
-	codes_handle* const h = make_handle_serialized(buf_.data() + start, len);
+	codes_handle* const h = make_validated_handle(buf_.data() + start, len);
 	pos_ = start + len;
 	if (h == nullptr) {
 		return std::unexpected(Error::decode("codes_handle_new_from_message_copy failed"));
