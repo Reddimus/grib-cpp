@@ -3,6 +3,14 @@
 # Supports offline staging via FETCHCONTENT_SOURCE_DIR_{ECCODES,LIBAEC,ECBUILD}.
 
 include(ExternalProject)
+include(ProcessorCount)
+set(_grib_ep_jobs "$ENV{CMAKE_BUILD_PARALLEL_LEVEL}")
+if(NOT _grib_ep_jobs MATCHES "^[1-9][0-9]*$")
+    ProcessorCount(_grib_ep_jobs)
+    if(NOT _grib_ep_jobs OR _grib_ep_jobs LESS 1)
+        set(_grib_ep_jobs 2)
+    endif()
+endif()
 
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
@@ -129,7 +137,7 @@ ExternalProject_Add(libaec_ep
         -DBUILD_SHARED_LIBS=OFF
         -DBUILD_STATIC_LIBS=ON
         -DBUILD_TESTING=OFF
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --parallel
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --parallel ${_grib_ep_jobs}
     INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR> --config Release
     BUILD_BYPRODUCTS ${LIBAEC_LIB} ${LIBAEC_SZ}
 )
@@ -192,7 +200,7 @@ ExternalProject_Add(eccodes_ep
         -DPython3_EXECUTABLE=${PYTHON3_FOR_MEMFS}
         -DPYTHON_EXECUTABLE=${PYTHON3_FOR_MEMFS}
         ${_eccodes_extra_args}
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --target eccodes eccodes_memfs --parallel
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --target eccodes eccodes_memfs --parallel ${_grib_ep_jobs}
     INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR> --config Release
     BUILD_BYPRODUCTS ${ECCODES_LIB} ${ECCODES_MEMFS_LIB}
 )
