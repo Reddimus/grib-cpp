@@ -25,7 +25,7 @@ by reproducible evidence:
   workflows as much as reasonably possible.
 - **Time/space complexity and performance:** measured GRIB decoding throughput,
   partial-range bandwidth savings, memory footprint, and static archive size.
-- **UI/UX, animations, and visual fidelity** *(where applicable to generated
+- **UI/UX, animations, and visual fidelity** *(where applicable to rendered
   docs or CLI/example output)*: clear hierarchy, scannable layout, and readable
   presentation.
 - **User and contributor friendliness:** clear onboarding for both

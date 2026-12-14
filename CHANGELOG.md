@@ -6,6 +6,63 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+### Added
+
+- Byte-range coalescing and slicing helpers (`CoalesceOptions`,
+  `CoalescedRange`, `validate_byte_range`, `coalesce_ranges`, `slice_entry`)
+  and `fetch_records` to retrieve multiple selected GRIB records in minimal
+  HTTP 206 round trips while keeping all existing `get_range` and `extract_*`
+  APIs unchanged.
+- Opt-in Clang `libFuzzer` targets (`GRIB_BUILD_FUZZERS=ON`, LLVM Clang only)
+  for GRIB2 decoding (`fuzz_grib_handle`) and sidecar parsing/coalescing
+  (`fuzz_grib_sidecar`), backed by a compact seed/regression corpus
+  (`tests/fuzz/corpus/`, `.gitattributes`) replayed deterministically in CTest
+  and CI (Closes `#8`).
+- Deterministic `SplitMix64` property-based tests (`tests/property_test.cpp`)
+  covering NOMADS offset ordering, coalescing minimality and overflow bounds,
+  exact slicing, and selector monotonicity/idempotence.
+- Opt-in Google Benchmark suite (`GRIB_BUILD_BENCHMARKS=ON`, `v1.10.0`) with
+  a dedicated allocation counter translation unit (`benchmarks/alloc_counter.cpp`)
+  for NOMADS `.idx`, ECMWF `.index`, coalescing, and `sample_2t.grib2`
+  decode/extract throughput.
+- `GRIB_ENABLE_THREAD_SANITIZER`, `GRIB_WARNINGS_AS_ERRORS`, `.clang-tidy`,
+  and expanded CI jobs (`build-linux-arm64`, `build-windows` in vcpkg manifest
+  mode, `clang-tidy`, `sanitizers`, `thread-sanitizer`, Clang 19 `fuzz-replay`,
+  and `benchmarks`).
+- Doxygen configuration (`docs/Doxyfile`, `WARN_AS_ERROR=FAIL_ON_WARNINGS`),
+  GitHub Pages workflow (`.github/workflows/docs.yml`), architecture SVG,
+  Mermaid workflow diagram, and VHS terminal demo (`docs/assets/demo.gif`).
+- Offline-staged packaging manifests: root `vcpkg.json`, overlay port
+  `ports/grib-cpp/`, and Homebrew formula `Formula/grib-cpp.rb`.
+
+### Changed
+
+- Upgraded pinned dependencies to SHA-256-verified release archives:
+  ECMWF ecCodes `2.47.0` -> `2.50.0` (with `ecbuild 3.16.0` staged offline),
+  libaec `1.1.6` -> `1.1.8`, Glaze `v9.0.0` -> `v9.1.0`, and GoogleTest
+  `v1.18.0`.
+- Enabled ecCodes POSIX thread safety (`ENABLE_ECCODES_THREADS=ON`) on Unix
+  builds and disabled C++ module scanning (`CMAKE_CXX_SCAN_FOR_MODULES=OFF`).
+- Hardened `GRIB_ENABLE_SANITIZERS` with `-fno-sanitize-recover=all`.
+- Normalized bitmap-masked grid cells in `GribHandle::values()` to quiet `NaN`
+  and returned `ErrorCode::DecodeError` from `GribHandle::nearest()` when the
+  nearest cell is masked or non-finite.
+
+### Fixed
+
+- Added GRIB2 Section 1–7 framing, grid dimension (`Ni`/`Nj`/`Ni*Nj`), and
+  `bitsPerValue <= 64` safety validation before handing untrusted buffers to
+  ecCodes, preventing corrupt section lengths, multi-gigabyte nearest-search
+  allocations, and `bitsPerValue > 64` ecCodes assertions discovered during
+  libFuzzer testing.
+- Rejected duplicate `Content-Range` headers, bounded HTTP response header
+  accumulation, and normalized negative ECMWF ensemble member fields to `-1`.
+- Added portable Windows UTC time conversion (`gmtime_s`) in example binaries
+  and MSVC static archive name mapping in `BuildEccodes.cmake` and
+  `gribConfig.cmake.in`.
+
 ## [0.2.0] - 2026-10-25
 
 ### Fixed
@@ -82,8 +139,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Public-domain NOAA GRIB2 2 m-temperature sample committed as a decode
   test fixture; deterministic offline sidecar tests.
 
-[Unreleased]: https://github.com/Reddimus/grib-cpp/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Reddimus/grib-cpp/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Reddimus/grib-cpp/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/Reddimus/grib-cpp/compare/v0.1.2...v0.2.0
 [0.1.1]: https://github.com/Reddimus/grib-cpp/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Reddimus/grib-cpp/releases/tag/v0.1.0
-
-[0.2.0]: https://github.com/Reddimus/grib-cpp/compare/v0.1.2...v0.2.0

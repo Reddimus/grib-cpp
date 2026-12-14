@@ -4,15 +4,22 @@ find_dependency(CURL 7.85)
 find_dependency(ZLIB)
 find_dependency(PNG)
 find_dependency(Threads)
-find_library(GRIB_OPENJP2_LIBRARY NAMES openjp2 libopenjp2 REQUIRED)
+find_package(OpenJPEG CONFIG QUIET)
+if(TARGET openjp2)
+    set(GRIB_OPENJP2_TARGET openjp2)
+else()
+    find_library(GRIB_OPENJP2_LIBRARY NAMES openjp2 libopenjp2 REQUIRED)
+    set(GRIB_OPENJP2_TARGET "${GRIB_OPENJP2_LIBRARY}")
+endif()
 if(NOT TARGET grib::eccodes)
     add_library(grib::eccodes INTERFACE IMPORTED)
     set(vendor "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@/grib/vendor")
     target_link_libraries(grib::eccodes INTERFACE
-        "$<$<NOT:$<PLATFORM_ID:Darwin>>:-Wl,--start-group>"
-        "${vendor}/libeccodes.a" "${vendor}/libeccodes_memfs.a"
-        "$<$<NOT:$<PLATFORM_ID:Darwin>>:-Wl,--end-group>"
-        "${vendor}/libaec.a" "${vendor}/libsz.a"
-        "${GRIB_OPENJP2_LIBRARY}" PNG::PNG ZLIB::ZLIB Threads::Threads m ${CMAKE_DL_LIBS})
+        "$<$<AND:$<NOT:$<PLATFORM_ID:Darwin>>,$<NOT:$<PLATFORM_ID:Windows>>>:-Wl,--start-group>"
+        "${vendor}/@ECCODES_LIB_NAME@" "${vendor}/@ECCODES_MEMFS_LIB_NAME@"
+        "$<$<AND:$<NOT:$<PLATFORM_ID:Darwin>>,$<NOT:$<PLATFORM_ID:Windows>>>:-Wl,--end-group>"
+        "${vendor}/@LIBAEC_LIB_NAME@" "${vendor}/@LIBAEC_SZ_NAME@"
+        "${GRIB_OPENJP2_TARGET}" PNG::PNG ZLIB::ZLIB Threads::Threads
+        "$<$<NOT:$<PLATFORM_ID:Windows>>:m>" ${CMAKE_DL_LIBS})
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/gribTargets.cmake")

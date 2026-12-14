@@ -192,3 +192,44 @@ TEST(RateLimiter, ConcurrentAcquisitionCannotSpendTheSameTokenTwice) {
 	EXPECT_EQ(acquired, 16);
 	EXPECT_EQ(limiter.available_tokens(), 0);
 }
+
+TEST(Coalesce, MergesAdjacentAndNearbyRecordsAndSlicesCleanly) {
+	std::vector<GribIndexEntry> entries(3);
+	entries[0].offset = 100;
+	entries[0].length = 50;
+	entries[0].param = "TMP";
+	entries[1].offset = 170; // 20-byte gap <= 64
+	entries[1].length = 30;
+	entries[1].param = "DPT";
+	entries[2].offset = 1000; // 800-byte gap > 64
+	entries[2].length = 40;
+	entries[2].param = "UGRD";
+
+	const grib::Result<std::vector<grib::CoalescedRange>> plan = grib::coalesce_ranges(
+		entries, grib::CoalesceOptions{.max_gap_bytes = 64, .max_range_bytes = 1024});
+	ASSERT_TRUE(plan.has_value()) << plan.error().message;
+	ASSERT_EQ(plan->size(), 2U);
+
+	EXPECT_EQ((*plan)[0].offset, 100U);
+	EXPECT_EQ((*plan)[0].length, 100U);
+	ASSERT_EQ((*plan)[0].entries.size(), 2U);
+
+	EXPECT_EQ((*plan)[1].offset, 1000U);
+	EXPECT_EQ((*plan)[1].length, 40U);
+	ASSERT_EQ((*plan)[1].entries.size(), 1U);
+
+	std::string raw(100, 'X');
+	raw.replace(0, 50, 50, 'A');
+	raw.replace(70, 30, 30, 'B');
+	const std::span<const std::byte> bytes(reinterpret_cast<const std::byte*>(raw.data()),
+										   raw.size());
+	const grib::Result<std::span<const std::byte>> first =
+		grib::slice_entry((*plan)[0], (*plan)[0].entries[0], bytes);
+	const grib::Result<std::span<const std::byte>> second =
+		grib::slice_entry((*plan)[0], (*plan)[0].entries[1], bytes);
+	ASSERT_TRUE(first && second);
+	EXPECT_EQ(first->size(), 50U);
+	EXPECT_EQ(second->size(), 30U);
+	EXPECT_EQ(static_cast<char>((*first)[0]), 'A');
+	EXPECT_EQ(static_cast<char>((*second)[0]), 'B');
+}

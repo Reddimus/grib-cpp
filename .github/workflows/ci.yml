@@ -10,81 +10,220 @@ jobs:
   build-linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-
-      # This SDK clones FIVE github repos at build time (glaze, googletest,
-      # and via ExternalProject: ecmwf/eccodes, MathisRosenhauer/libaec,
-      # plus ecbuild that eccodes itself FetchContents). GitHub
-      # rate-limits anonymous clones under load (intermittent 403).
-      # Rewriting to the workflow token authenticates every github.com
-      # clone (much higher limit) and removes the recurring flake.
-      - name: Authenticate git for FetchContent
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install dependencies
-        # python3 is required at BUILD time by ecCodes ENABLE_MEMFS=ON
-        # (it embeds the GRIB definition tree into libeccodes.a; there is
-        # no runtime python dependency). The openjpeg/png/aec dev libs are
-        # the GRIB2 decompressors (JPEG2000 / PNG / CCSDS packings).
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config git clang-format python3 \
-            libcurl4-openssl-dev libopenjp2-7-dev libpng-dev libaec-dev zlib1g-dev
+            build-essential cmake ninja-build pkg-config git clang-format-18 python3 \
+            libcurl4-openssl-dev libopenjp2-7-dev libpng-dev zlib1g-dev
+
+      - name: Lint
+        run: make lint CLANG_FORMAT=clang-format-18
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DGRIB_BUILD_TESTS=ON -DGRIB_BUILD_EXAMPLES=ON -DGRIB_WARNINGS_AS_ERRORS=ON
+          cmake --build build -j$(nproc)
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
 
       - name: Consumer builds
         run: make consumers
 
-      - name: Lint
-        run: make lint
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3 \
+            libcurl4-openssl-dev libopenjp2-7-dev libpng-dev zlib1g-dev
 
       - name: Build
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DGRIB_BUILD_TESTS=ON -DGRIB_BUILD_EXAMPLES=ON
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DGRIB_BUILD_TESTS=ON -DGRIB_BUILD_EXAMPLES=ON -DGRIB_WARNINGS_AS_ERRORS=ON
           cmake --build build -j$(nproc)
 
       - name: Test
-        run: |
-          cd build && ctest --output-on-failure
+        run: ctest --test-dir build --output-on-failure
 
   build-macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Authenticate git for FetchContent
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install dependencies
         run: |
-          brew install pkg-config curl clang-format openjpeg libpng libaec
+          brew install cmake ninja pkg-config curl llvm@18 openjpeg libpng
           python3 --version
+
+      - name: Lint
+        run: make lint CLANG_FORMAT="$(brew --prefix llvm@18)/bin/clang-format"
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DGRIB_BUILD_TESTS=ON -DGRIB_BUILD_EXAMPLES=ON -DGRIB_WARNINGS_AS_ERRORS=ON
+          cmake --build build -j$(sysctl -n hw.ncpu)
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
 
       - name: Consumer builds
         run: make consumers
 
-      - name: Lint
-        run: make lint
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Build
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Configure and build (vcpkg manifest mode)
+        shell: pwsh
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DGRIB_BUILD_TESTS=ON -DGRIB_BUILD_EXAMPLES=ON
-          cmake --build build -j$(sysctl -n hw.ncpu)
+          cmake -S . -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows `
+            -DGRIB_BUILD_TESTS=ON `
+            -DGRIB_BUILD_EXAMPLES=ON `
+            -DGRIB_ENABLE_LTO=OFF
+          cmake --build build --parallel
 
       - name: Test
-        run: |
-          cd build && ctest --output-on-failure
+        shell: pwsh
+        run: ctest --test-dir build --output-on-failure
 
-  # Windows is not currently supported or validated.
+  clang-tidy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-18 clang-tidy-18 cmake ninja-build pkg-config python3 \
+            libcurl4-openssl-dev libopenjp2-7-dev libpng-dev zlib1g-dev
+
+      - name: Configure and prepare headers
+        run: |
+          cmake -S . -B build-tidy -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_C_COMPILER=clang-18 \
+            -DGRIB_BUILD_TESTS=ON -DGRIB_BUILD_EXAMPLES=ON -DGRIB_ENABLE_LTO=OFF
+          cmake --build build-tidy --target eccodes_ep -j$(nproc)
+
+      - name: Run clang-tidy
+        run: |
+          find src examples -name '*.cpp' -print0 | \
+            xargs -0 clang-tidy-18 -p build-tidy --warnings-as-errors='*'
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 libclang-rt-19-dev cmake ninja-build pkg-config python3 \
+            libcurl4-openssl-dev libopenjp2-7-dev libpng-dev zlib1g-dev
+
+      - name: Build and test (ASan + UBSan)
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=clang++-19 -DCMAKE_C_COMPILER=clang-19 \
+            -DGRIB_ENABLE_SANITIZERS=ON -DGRIB_WARNINGS_AS_ERRORS=ON \
+            -DGRIB_BUILD_TESTS=ON -DGRIB_BUILD_EXAMPLES=OFF
+          cmake --build build-asan -j$(nproc)
+          ctest --test-dir build-asan --output-on-failure
+
+  thread-sanitizer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 libclang-rt-19-dev cmake ninja-build pkg-config python3 \
+            libcurl4-openssl-dev libopenjp2-7-dev libpng-dev zlib1g-dev
+
+      - name: Build and test (TSan)
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        run: |
+          cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=clang++-19 -DCMAKE_C_COMPILER=clang-19 \
+            -DGRIB_ENABLE_THREAD_SANITIZER=ON -DGRIB_WARNINGS_AS_ERRORS=ON \
+            -DGRIB_BUILD_TESTS=ON -DGRIB_BUILD_EXAMPLES=OFF
+          cmake --build build-tsan -j$(nproc)
+          ctest --test-dir build-tsan --output-on-failure
+
+  fuzz-replay:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 libclang-rt-19-dev cmake ninja-build pkg-config python3 \
+            libcurl4-openssl-dev libopenjp2-7-dev libpng-dev zlib1g-dev
+
+      - name: Build libFuzzer targets
+        run: |
+          cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_COMPILER=clang++-19 -DCMAKE_C_COMPILER=clang-19 \
+            -DGRIB_BUILD_FUZZERS=ON -DGRIB_BUILD_TESTS=OFF -DGRIB_BUILD_EXAMPLES=OFF \
+            -DGRIB_WARNINGS_AS_ERRORS=ON
+          cmake --build build-fuzz -j$(nproc)
+
+      - name: Deterministic corpus replay
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          ./build-fuzz/tests/fuzz/fuzz_grib_handle -runs=0 tests/fixtures/sample_2t.grib2 tests/fuzz/corpus/grib_handle/*
+          ./build-fuzz/tests/fuzz/fuzz_grib_sidecar -runs=0 tests/fuzz/corpus/grib_sidecar/*
+
+  benchmarks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3 \
+            libcurl4-openssl-dev libopenjp2-7-dev libpng-dev zlib1g-dev
+
+      - name: Build and dry-run benchmarks
+        run: |
+          cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DGRIB_BUILD_BENCHMARKS=ON -DGRIB_BUILD_TESTS=OFF -DGRIB_BUILD_EXAMPLES=OFF \
+            -DGRIB_WARNINGS_AS_ERRORS=ON
+          cmake --build build-bench --target grib_bench -j$(nproc)
+          ./build-bench/benchmarks/grib_bench --benchmark_dry_run=true
 
   markdown-lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: DavidAnson/markdownlint-cli2-action@v23
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: DavidAnson/markdownlint-cli2-action@ded1f9488f68a970bc66ea5619e13e9b52e601cd # v23

@@ -1,7 +1,9 @@
 // Runs the real libcurl transport against a loopback HTTP server.
 
+#include "grib/extract.hpp"
 #include "grib/http_client.hpp"
 #include "grib/retry.hpp"
+#include "grib/sidecar.hpp"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -325,5 +327,39 @@ TEST(HttpRange, OpenEndedResponsesMustReachKnownEof) {
 	LoopbackServer complete(http_response(206, "abcde", "Content-Range: bytes 5-9/10\r\n"));
 	grib::HttpClient complete_client({.base_url = complete.base_url()});
 	EXPECT_TRUE(complete_client.get_range("/file", 5, 0));
+}
+
+TEST(HttpRange, RejectsDuplicateContentRangeHeaders) {
+	LoopbackServer server(http_response(
+		206, "abc", "Content-Range: bytes 5-7/10\r\nContent-Range: bytes 5-7/10\r\n"));
+	grib::HttpClient client({.base_url = server.base_url()});
+	EXPECT_FALSE(client.get_range("/file", 5, 3));
+}
+
+TEST(FetchRecords, CoalescesNearbyEntriesIntoSingleHttpRange) {
+	// Payload bytes 10..29 (20 bytes): entry 0 at [10..15) = "AAAAA", gap [15..20) = ".....",
+	// entry 1 at [20..30) = "BBBBBBBBBB".
+	const std::string body = "AAAAA.....BBBBBBBBBB";
+	LoopbackServer server(http_response(206, body, "Content-Range: bytes 10-29/100\r\n"));
+	grib::HttpClient client({.base_url = server.base_url()});
+
+	std::vector<grib::GribIndexEntry> entries(2);
+	entries[0].offset = 20;
+	entries[0].length = 10;
+	entries[0].param = "B";
+	entries[1].offset = 10;
+	entries[1].length = 5;
+	entries[1].param = "A";
+
+	const grib::Result<std::vector<grib::FetchedRecord>> records = grib::fetch_records(
+		client, "/model.grib2", entries, grib::CoalesceOptions{.max_gap_bytes = 16});
+	ASSERT_TRUE(records.has_value()) << records.error().message;
+	EXPECT_EQ(server.count(), 1U);
+	EXPECT_EQ(server.last().headers.at("range"), "bytes=10-29");
+	ASSERT_EQ(records->size(), 2U);
+	EXPECT_EQ((*records)[0].entry.param, "A");
+	EXPECT_EQ((*records)[0].bytes, "AAAAA");
+	EXPECT_EQ((*records)[1].entry.param, "B");
+	EXPECT_EQ((*records)[1].bytes, "BBBBBBBBBB");
 }
 } // namespace

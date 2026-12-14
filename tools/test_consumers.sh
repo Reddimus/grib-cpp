@@ -11,6 +11,18 @@ mv "$scratch_dir/installed" "$scratch_dir/relocated"
 for dependency in glaze gtest gmock eccodes.h; do
     test ! -e "$scratch_dir/relocated/include/$dependency"
 done
+for vendor_lib in libeccodes.a libeccodes_memfs.a libaec.a libsz.a; do
+    test -f "$scratch_dir/relocated/lib/grib/vendor/$vendor_lib" || \
+        test -f "$scratch_dir/relocated/lib64/grib/vendor/$vendor_lib"
+done
+for license_file in \
+    share/licenses/grib-cpp/LICENSE.md \
+    share/licenses/grib-cpp/NOTICE \
+    share/licenses/grib-cpp/eccodes/LICENSE \
+    share/licenses/grib-cpp/eccodes/NOTICE \
+    share/licenses/grib-cpp/libaec/LICENSE.txt; do
+    test -f "$scratch_dir/relocated/$license_file"
+done
 fixture="$source_dir/tests/fixtures/sample_2t.grib2"
 cmake -S "$source_dir/tests/consumer" -B "$scratch_dir/package" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$scratch_dir/relocated"

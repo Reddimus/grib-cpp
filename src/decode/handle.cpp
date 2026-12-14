@@ -3,6 +3,7 @@
 
 #include "grib/handle.hpp"
 
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -11,6 +12,7 @@
 #include <eccodes.h>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,24 +21,22 @@ namespace grib {
 
 namespace {
 
-codes_handle* as_handle(void* p) {
+constexpr std::size_t kMaxStringLength = 16ULL * 1024ULL * 1024ULL;
+constexpr std::size_t kMaxGridPoints = 32ULL * 1024ULL * 1024ULL;
+
+codes_handle* as_handle(void* p) noexcept {
 	return static_cast<codes_handle*>(p);
 }
 
 // ecCodes loads its MEMFS-embedded definition tree lazily on the first handle
-// creation; that init mutates non-thread-safe global parser state (the flex
-// scanner / grib_context), so concurrent first-decodes across worker threads
-// race and abort the process with "Cannot create accessor ... action_class_noop
-// / fatal flex scanner internal error". Serialize only the FIRST handle
-// creation process-wide via double-checked locking — once the context + common
-// definitions are warm, every subsequent decode runs fully concurrently (the
-// fast path is a single relaxed-after-acquire atomic load, no lock).
+// creation; that init mutates global parser state, so serialize the FIRST handle
+// creation process-wide via double-checked locking.
 std::mutex g_eccodes_init_mtx;
 std::atomic<bool> g_eccodes_ready{false};
 
 codes_handle* make_handle_serialized(const void* msg, std::size_t len) {
 	if (!g_eccodes_ready.load(std::memory_order_acquire)) {
-		const std::lock_guard<std::mutex> lock(g_eccodes_init_mtx);
+		const std::scoped_lock<std::mutex> lock(g_eccodes_init_mtx);
 		if (!g_eccodes_ready.load(std::memory_order_relaxed)) {
 			codes_handle* const h = codes_handle_new_from_message_copy(nullptr, msg, len);
 			if (h != nullptr) {
@@ -48,46 +48,139 @@ codes_handle* make_handle_serialized(const void* msg, std::size_t len) {
 	return codes_handle_new_from_message_copy(nullptr, msg, len);
 }
 
+std::uint32_t read_be32(std::string_view buf, std::size_t pos) noexcept {
+	return (static_cast<std::uint32_t>(static_cast<unsigned char>(buf[pos])) << 24U) |
+		   (static_cast<std::uint32_t>(static_cast<unsigned char>(buf[pos + 1])) << 16U) |
+		   (static_cast<std::uint32_t>(static_cast<unsigned char>(buf[pos + 2])) << 8U) |
+		   static_cast<std::uint32_t>(static_cast<unsigned char>(buf[pos + 3]));
+}
+
+// Validate GRIB2 Section 1..7 chain framing before handing untrusted bytes to ecCodes.
+bool validate_grib2_sections(std::string_view msg) noexcept {
+	if (msg.size() < 20U) {
+		return false;
+	}
+	const std::size_t end_pos = msg.size() - 4U;
+	std::size_t pos = 16U;
+	bool saw_section = false;
+	while (pos < end_pos) {
+		const std::size_t remaining = end_pos - pos;
+		if (remaining < 5U) {
+			return false;
+		}
+		const std::uint32_t sec_len = read_be32(msg, pos);
+		const unsigned char sec_num = static_cast<unsigned char>(msg[pos + 4U]);
+		if (sec_len < 5U || sec_num < 1U || sec_num > 7U || sec_len > remaining) {
+			return false;
+		}
+		pos += sec_len;
+		saw_section = true;
+	}
+	return saw_section && pos == end_pos;
+}
+
 // Distinguish clean EOF from invalid/truncated GRIB messages.
-enum class ScanResult { Found, End, Invalid };
+enum class ScanResult : std::uint8_t { Found, End, Invalid };
+
 ScanResult find_message(std::string_view buf, std::size_t from, std::size_t& msg_start,
-						std::size_t& msg_len) {
+						std::size_t& msg_len) noexcept {
 	const std::size_t n = buf.size();
-	for (std::size_t i = from; i < n && n - i >= 4; ++i) {
+	for (std::size_t i = from; i < n && n - i >= 4U; ++i) {
 		if (buf[i] == 'G' && buf[i + 1] == 'R' && buf[i + 2] == 'I' && buf[i + 3] == 'B') {
-			if (n - i < 8) {
+			if (n - i < 8U) {
 				return ScanResult::Invalid;
 			}
-			const unsigned char edition = static_cast<unsigned char>(buf[i + 7]);
+			const unsigned char edition = static_cast<unsigned char>(buf[i + 7U]);
 			std::uint64_t len = 0;
-			if (edition == 2) {
-				if (n - i < 16) {
+			if (edition == 2U) {
+				if (n - i < 16U) {
 					return ScanResult::Invalid;
 				}
-				for (int b = 0; b < 8; ++b) {
-					len = (len << 8) |
-						  static_cast<unsigned char>(buf[i + 8 + static_cast<std::size_t>(b)]);
+				for (std::size_t b = 0; b < 8U; ++b) {
+					len = (len << 8U) | static_cast<unsigned char>(buf[i + 8U + b]);
 				}
-			} else if (edition == 1) {
-				for (int b = 0; b < 3; ++b) {
-					len = (len << 8) |
-						  static_cast<unsigned char>(buf[i + 4 + static_cast<std::size_t>(b)]);
+			} else if (edition == 1U) {
+				for (std::size_t b = 0; b < 3U; ++b) {
+					len = (len << 8U) | static_cast<unsigned char>(buf[i + 4U + b]);
 				}
 			} else {
 				continue;
 			}
-			if (len < (edition == 2 ? 20U : 12U) || len > n - i) {
-				return ScanResult::Invalid; // truncated range — caller treats as decode error
+			const std::uint64_t min_len = (edition == 2U) ? 20ULL : 12ULL;
+			if (len < min_len || len > static_cast<std::uint64_t>(n - i)) {
+				return ScanResult::Invalid;
 			}
-			if (buf.compare(i + static_cast<std::size_t>(len) - 4, 4, "7777") != 0) {
+			const std::size_t exact_len = static_cast<std::size_t>(len);
+			const std::size_t tail = i + exact_len - 4U;
+			if (buf[tail] != '7' || buf[tail + 1U] != '7' || buf[tail + 2U] != '7' ||
+				buf[tail + 3U] != '7') {
+				return ScanResult::Invalid;
+			}
+			if (edition == 2U &&
+				!validate_grib2_sections(std::string_view(buf.data() + i, exact_len))) {
 				return ScanResult::Invalid;
 			}
 			msg_start = i;
-			msg_len = static_cast<std::size_t>(len);
+			msg_len = exact_len;
 			return ScanResult::Found;
 		}
 	}
 	return ScanResult::End;
+}
+
+bool valid_handle_and_key(const void* h, std::string_view key) noexcept {
+	return h != nullptr && !key.empty() && key.find('\0') == std::string_view::npos;
+}
+
+std::optional<double> bitmap_missing_value(codes_handle* h) noexcept {
+	long bitmap_present = 0;
+	if (codes_get_long(h, "bitmapPresent", &bitmap_present) != CODES_SUCCESS ||
+		bitmap_present == 0) {
+		return std::nullopt;
+	}
+	double missing = 0.0;
+	if (codes_get_double(h, "missingValue", &missing) != CODES_SUCCESS) {
+		return std::nullopt;
+	}
+	return missing;
+}
+
+bool grid_size_within_limit(codes_handle* h) noexcept {
+	for (const char* key : {"numberOfDataPoints", "numberOfValues"}) {
+		long count = 0;
+		if (codes_get_long(h, key, &count) == CODES_SUCCESS) {
+			if (count < 0 || std::cmp_greater(count, kMaxGridPoints)) {
+				return false;
+			}
+		}
+	}
+	long ni = 0;
+	long nj = 0;
+	const bool has_ni = codes_get_long(h, "Ni", &ni) == CODES_SUCCESS && ni != CODES_MISSING_LONG;
+	const bool has_nj = codes_get_long(h, "Nj", &nj) == CODES_SUCCESS && nj != CODES_MISSING_LONG;
+	if (has_ni && (ni < 0 || std::cmp_greater(ni, kMaxGridPoints))) {
+		return false;
+	}
+	if (has_nj && (nj < 0 || std::cmp_greater(nj, kMaxGridPoints))) {
+		return false;
+	}
+	if (has_ni && has_nj && ni > 0 && nj > 0 &&
+		static_cast<std::uint64_t>(ni) > kMaxGridPoints / static_cast<std::uint64_t>(nj)) {
+		return false;
+	}
+	for (const char* arr_key : {"values", "pl"}) {
+		std::size_t size = 0;
+		if (codes_get_size(h, arr_key, &size) == CODES_SUCCESS && size > kMaxGridPoints) {
+			return false;
+		}
+	}
+	long bpv = 0;
+	if (codes_get_long(h, "bitsPerValue", &bpv) == CODES_SUCCESS && bpv != CODES_MISSING_LONG) {
+		if (bpv < 0 || bpv > 64L) {
+			return false;
+		}
+	}
+	return true;
 }
 
 } // namespace
@@ -96,13 +189,19 @@ ScanResult find_message(std::string_view buf, std::size_t from, std::size_t& msg
 
 GribHandle::GribHandle(void* h) noexcept : h_(h) {}
 
-GribHandle::~GribHandle() {
-	if (nearest_) {
+void GribHandle::reset() noexcept {
+	if (nearest_ != nullptr) {
 		codes_grib_nearest_delete(static_cast<codes_nearest*>(nearest_));
+		nearest_ = nullptr;
 	}
-	if (h_) {
+	if (h_ != nullptr) {
 		codes_handle_delete(as_handle(h_));
+		h_ = nullptr;
 	}
+}
+
+GribHandle::~GribHandle() {
+	reset();
 }
 
 GribHandle::GribHandle(GribHandle&& o) noexcept
@@ -110,12 +209,7 @@ GribHandle::GribHandle(GribHandle&& o) noexcept
 
 GribHandle& GribHandle::operator=(GribHandle&& o) noexcept {
 	if (this != &o) {
-		if (nearest_) {
-			codes_grib_nearest_delete(static_cast<codes_nearest*>(nearest_));
-		}
-		if (h_) {
-			codes_handle_delete(as_handle(h_));
-		}
+		reset();
 		h_ = std::exchange(o.h_, nullptr);
 		nearest_ = std::exchange(o.nearest_, nullptr);
 	}
@@ -133,49 +227,51 @@ Result<GribHandle> GribHandle::from_bytes(std::span<const std::byte> bytes) {
 		return std::unexpected(Error::decode("no complete GRIB message in buffer"));
 	}
 	codes_handle* h = make_handle_serialized(buf.data() + start, len);
-	if (!h) {
+	if (h == nullptr) {
 		return std::unexpected(Error::decode("codes_handle_new_from_message_copy failed"));
 	}
 	return GribHandle(static_cast<void*>(h));
 }
 
 Result<double> GribHandle::get_double(std::string_view key) const {
-	if (!h_ || key.find('\0') != std::string_view::npos) {
+	if (!valid_handle_and_key(h_, key)) {
 		return std::unexpected(Error::decode("Invalid handle or key"));
 	}
 	double v = 0.0;
-	const int err = codes_get_double(as_handle(h_), std::string(key).c_str(), &v);
+	const std::string name(key);
+	const int err = codes_get_double(as_handle(h_), name.c_str(), &v);
 	if (err != CODES_SUCCESS) {
-		return std::unexpected(Error::decode(std::string("get_double ") + std::string(key) + ": " +
-											 codes_get_error_message(err)));
+		return std::unexpected(
+			Error::decode("get_double " + name + ": " + codes_get_error_message(err)));
 	}
 	return v;
 }
 
 Result<long> GribHandle::get_long(std::string_view key) const {
-	if (!h_ || key.find('\0') != std::string_view::npos) {
+	if (!valid_handle_and_key(h_, key)) {
 		return std::unexpected(Error::decode("Invalid handle or key"));
 	}
 	long v = 0;
-	const int err = codes_get_long(as_handle(h_), std::string(key).c_str(), &v);
+	const std::string name(key);
+	const int err = codes_get_long(as_handle(h_), name.c_str(), &v);
 	if (err != CODES_SUCCESS) {
-		return std::unexpected(Error::decode(std::string("get_long ") + std::string(key) + ": " +
-											 codes_get_error_message(err)));
+		return std::unexpected(
+			Error::decode("get_long " + name + ": " + codes_get_error_message(err)));
 	}
 	return v;
 }
 
 Result<std::string> GribHandle::get_string(std::string_view key) const {
-	if (!h_ || key.find('\0') != std::string_view::npos) {
+	if (!valid_handle_and_key(h_, key)) {
 		return std::unexpected(Error::decode("Invalid handle or key"));
 	}
 	const std::string name(key);
 	std::size_t size = 0;
 	int error = codes_get_length(as_handle(h_), name.c_str(), &size);
-	if (error != CODES_SUCCESS || size == std::numeric_limits<std::size_t>::max()) {
-		return std::unexpected(Error::decode("Could not determine string length"));
+	if (error != CODES_SUCCESS || size > kMaxStringLength) {
+		return std::unexpected(Error::decode("Could not determine valid string length"));
 	}
-	std::string value(size + 1, '\0');
+	std::string value(size + 1U, '\0');
 	size = value.size();
 	error = codes_get_string(as_handle(h_), name.c_str(), value.data(), &size);
 	if (error != CODES_SUCCESS) {
@@ -186,38 +282,60 @@ Result<std::string> GribHandle::get_string(std::string_view key) const {
 }
 
 Result<std::vector<double>> GribHandle::values() const {
-	if (!h_) {
+	if (h_ == nullptr) {
 		return std::unexpected(Error::decode("Handle not initialized"));
 	}
+	codes_handle* const handle = as_handle(h_);
+	if (!grid_size_within_limit(handle)) {
+		return std::unexpected(Error::decode("GRIB grid size exceeds safety limit"));
+	}
 	std::size_t size = 0;
-	int err = codes_get_size(as_handle(h_), "values", &size);
+	int err = codes_get_size(handle, "values", &size);
 	if (err != CODES_SUCCESS) {
 		return std::unexpected(
 			Error::decode(std::string("get_size values: ") + codes_get_error_message(err)));
 	}
+	if (size > kMaxGridPoints) {
+		return std::unexpected(Error::decode("GRIB grid size exceeds safety limit"));
+	}
+	if (size == 0U) {
+		return std::vector<double>{};
+	}
 	std::vector<double> v(size);
-	err = codes_get_double_array(as_handle(h_), "values", v.data(), &size);
+	err = codes_get_double_array(handle, "values", v.data(), &size);
 	if (err != CODES_SUCCESS) {
 		return std::unexpected(
 			Error::decode(std::string("get_double_array values: ") + codes_get_error_message(err)));
 	}
 	v.resize(size);
+	if (const std::optional<double> missing = bitmap_missing_value(handle)) {
+		const double qnan = std::numeric_limits<double>::quiet_NaN();
+		for (double& sample : v) {
+			if (sample == *missing) {
+				sample = qnan;
+			}
+		}
+	}
 	return v;
 }
 
 Result<double> GribHandle::nearest(double lat, double lon) const {
-	if (!h_ || !std::isfinite(lat) || lat < -90 || lat > 90 || !std::isfinite(lon)) {
+	if (h_ == nullptr || !std::isfinite(lat) || lat < -90.0 || lat > 90.0 || !std::isfinite(lon)) {
 		return std::unexpected(Error::decode("Invalid handle or coordinates"));
 	}
+	codes_handle* const handle = as_handle(h_);
+	if (!grid_size_within_limit(handle)) {
+		return std::unexpected(Error::decode("GRIB grid size exceeds safety limit"));
+	}
 	lon = std::fmod(lon, 360.0);
-	if (lon < 0) {
+	if (lon < 0.0) {
 		lon += 360.0;
 	}
 	int err = 0;
-	if (!nearest_) {
-		codes_nearest* created = codes_grib_nearest_new(as_handle(h_), &err);
-		if (!created || err != CODES_SUCCESS) {
-			if (created) {
+	if (nearest_ == nullptr) {
+		codes_nearest* created = codes_grib_nearest_new(handle, &err);
+		if (created == nullptr || err != CODES_SUCCESS) {
+			if (created != nullptr) {
 				codes_grib_nearest_delete(created);
 			}
 			return std::unexpected(
@@ -225,28 +343,43 @@ Result<double> GribHandle::nearest(double lat, double lon) const {
 		}
 		nearest_ = created;
 	}
-	codes_nearest* near = static_cast<codes_nearest*>(nearest_);
+	codes_nearest* const near = static_cast<codes_nearest*>(nearest_);
 
-	double lats[4];
-	double lons[4];
-	double vals[4];
-	double dist[4];
-	int idx[4];
-	std::size_t len = 4;
-	err = codes_grib_nearest_find(near, as_handle(h_), lat, lon,
-								  CODES_NEAREST_SAME_GRID | CODES_NEAREST_SAME_DATA, lats, lons,
-								  vals, dist, idx, &len);
-	if (err != CODES_SUCCESS || len == 0) {
+	std::array<double, 4> lats{};
+	std::array<double, 4> lons{};
+	std::array<double, 4> vals{};
+	std::array<double, 4> dist{};
+	std::array<int, 4> idx{};
+	std::size_t len = 4U;
+	err = codes_grib_nearest_find(near, handle, lat, lon,
+								  CODES_NEAREST_SAME_GRID | CODES_NEAREST_SAME_DATA, lats.data(),
+								  lons.data(), vals.data(), dist.data(), idx.data(), &len);
+	if (err != CODES_SUCCESS || len == 0U || len > 4U) {
 		return std::unexpected(
 			Error::decode(std::string("nearest_find: ") + codes_get_error_message(err)));
 	}
-	std::size_t best = 0;
-	for (std::size_t i = 1; i < len; ++i) {
-		if (dist[i] < dist[best]) {
+	std::optional<std::size_t> best;
+	for (std::size_t i = 0; i < len; ++i) {
+		if (!std::isfinite(dist[i]) || dist[i] < 0.0) {
+			continue;
+		}
+		if (!best.has_value() || dist[i] < dist[*best]) {
 			best = i;
 		}
 	}
-	return vals[best];
+	if (!best.has_value()) {
+		return std::unexpected(Error::decode("nearest_find returned no valid grid distances"));
+	}
+	const double value = vals[*best];
+	if (!std::isfinite(value)) {
+		return std::unexpected(Error::decode("Nearest grid point value is non-finite"));
+	}
+	if (const std::optional<double> missing = bitmap_missing_value(handle)) {
+		if (value == *missing) {
+			return std::unexpected(Error::decode("Nearest grid point is masked by bitmap"));
+		}
+	}
+	return value;
 }
 
 // ===== GribFile =====
@@ -285,9 +418,9 @@ Result<std::optional<GribHandle>> GribFile::next() {
 	if (scan == ScanResult::End) {
 		return std::optional<GribHandle>{};
 	}
-	codes_handle* h = make_handle_serialized(buf_.data() + start, len);
+	codes_handle* const h = make_handle_serialized(buf_.data() + start, len);
 	pos_ = start + len;
-	if (!h) {
+	if (h == nullptr) {
 		return std::unexpected(Error::decode("codes_handle_new_from_message_copy failed"));
 	}
 	return std::optional<GribHandle>(GribHandle(static_cast<void*>(h)));

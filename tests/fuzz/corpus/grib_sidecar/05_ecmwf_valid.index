@@ -1,0 +1,3 @@
+{"type":"fc","stream":"oper","step":"0","levtype":"sfc","param":"2t","_offset":1234,"_length":5678}
+{"type":"cf","number":"0","levtype":"sfc","param":"2t","step":"24","_offset":9000,"_length":1000}
+{"type":"pf","number":"12","levtype":"sfc","param":"2t","step":"24","_offset":9007199254740993,"_length":4096}
