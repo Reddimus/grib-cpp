@@ -1,21 +1,62 @@
 #include "grib/http_client.hpp"
+#include "grib/sidecar.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <curl/curl.h>
 #include <limits>
 #include <memory>
+#include <string>
+#include <string_view>
 
 namespace grib {
 namespace {
 
-bool is_absolute_url(std::string_view value) {
-	const std::size_t end = value.find("://");
-	if (end == std::string_view::npos || end == 0) {
+constexpr std::size_t kMaxHeaderBytes = 256U * 1024U;
+
+bool is_ascii_alpha(char ch) noexcept {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+}
+
+bool is_ascii_digit(char ch) noexcept {
+	return ch >= '0' && ch <= '9';
+}
+
+bool is_http_status_line(std::string_view line) noexcept {
+	if (!line.starts_with("HTTP/")) {
 		return false;
 	}
-	const char first = value.front();
-	if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z'))) {
+	std::size_t pos = 5;
+	if (pos >= line.size() || !is_ascii_digit(line[pos])) {
+		return false;
+	}
+	while (pos < line.size() && is_ascii_digit(line[pos])) {
+		++pos;
+	}
+	if (pos < line.size() && line[pos] == '.') {
+		++pos;
+		if (pos >= line.size() || !is_ascii_digit(line[pos])) {
+			return false;
+		}
+		while (pos < line.size() && is_ascii_digit(line[pos])) {
+			++pos;
+		}
+	}
+	if (pos + 4 > line.size() || line[pos] != ' ') {
+		return false;
+	}
+	++pos;
+	for (int i = 0; i < 3; ++i, ++pos) {
+		if (!is_ascii_digit(line[pos])) {
+			return false;
+		}
+	}
+	return pos == line.size() || line[pos] == ' ' || line[pos] == '\r' || line[pos] == '\n';
+}
+
+bool is_absolute_url(std::string_view value) {
+	const std::size_t end = value.find("://");
+	if (end == std::string_view::npos || end == 0 || !is_ascii_alpha(value.front())) {
 		return false;
 	}
 	return value.substr(0, end).find_first_not_of(
@@ -46,61 +87,131 @@ std::shared_ptr<const CurlRuntime> runtime() {
 
 struct ResponseSink {
 	HttpResponse response{};
-	std::size_t limit;
-	bool overflowed{false};
+	std::size_t limit{0};
+	std::size_t header_bytes{0};
+	bool body_overflowed{false};
+	bool header_overflowed{false};
 };
 
 // Libcurl's C stack must never unwind through a C++ allocation failure.
-std::size_t write_callback(char* data, std::size_t size, std::size_t count,
-						   void* userdata) noexcept {
-	ResponseSink& sink = *static_cast<ResponseSink*>(userdata);
+template <typename Handler>
+std::size_t curl_callback_bridge(char* data, std::size_t size, std::size_t count, void* userdata,
+								 Handler&& handler) noexcept {
 	if (size != 0 && count > std::numeric_limits<std::size_t>::max() / size) {
 		return 0;
 	}
 	const std::size_t bytes = size * count;
-	if (sink.limit > 0 && bytes > sink.limit - sink.response.body.size()) {
-		sink.overflowed = true;
-		return 0;
-	}
+	ResponseSink& sink = *static_cast<ResponseSink*>(userdata);
 	try {
-		sink.response.body.append(data, bytes);
+		return handler(sink, std::string_view(data, bytes)) ? bytes : 0;
 	} catch (...) {
 		return 0;
 	}
-	return bytes;
+}
+
+std::size_t write_callback(char* data, std::size_t size, std::size_t count,
+						   void* userdata) noexcept {
+	return curl_callback_bridge(
+		data, size, count, userdata, [](ResponseSink& sink, std::string_view chunk) {
+			if (sink.limit > 0 && chunk.size() > sink.limit - sink.response.body.size()) {
+				sink.body_overflowed = true;
+				return false;
+			}
+			sink.response.body.append(chunk.data(), chunk.size());
+			return true;
+		});
 }
 
 std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 							void* userdata) noexcept {
-	ResponseSink& sink = *static_cast<ResponseSink*>(userdata);
-	if (size != 0 && count > std::numeric_limits<std::size_t>::max() / size) {
-		return 0;
-	}
-	const std::size_t bytes = size * count;
-	try {
-		const std::string_view line(data, bytes);
-		if (line.starts_with("HTTP/")) {
-			sink.response.headers.clear();
-		}
-		const std::size_t colon = line.find(':');
-		if (colon != std::string_view::npos) {
-			const std::string_view raw = line.substr(colon + 1);
-			const std::size_t start = raw.find_first_not_of(" \t\r\n");
-			const std::size_t end = raw.find_last_not_of(" \t\r\n");
-			const std::string_view value = start == std::string_view::npos
-											   ? std::string_view{}
-											   : raw.substr(start, end - start + 1);
-			sink.response.headers.emplace_back(line.substr(0, colon), value);
-		}
-	} catch (...) {
-		return 0;
-	}
-	return bytes;
+	return curl_callback_bridge(
+		data, size, count, userdata, [](ResponseSink& sink, std::string_view line) {
+			if (is_http_status_line(line)) {
+				sink.response.headers.clear();
+				sink.header_bytes = 0;
+			}
+			if (line.size() > kMaxHeaderBytes - sink.header_bytes) {
+				sink.header_overflowed = true;
+				return false;
+			}
+			sink.header_bytes += line.size();
+			const std::size_t colon = line.find(':');
+			if (colon != std::string_view::npos) {
+				const std::string_view raw = line.substr(colon + 1);
+				const std::size_t start = raw.find_first_not_of(" \t\r\n");
+				const std::size_t end = raw.find_last_not_of(" \t\r\n");
+				const std::string_view value = start == std::string_view::npos
+												   ? std::string_view{}
+												   : raw.substr(start, end - start + 1);
+				sink.response.headers.emplace_back(line.substr(0, colon), value);
+			}
+			return true;
+		});
 }
 
 bool invalid_header(std::string_view value) {
 	return value.find_first_of(std::string_view{"\r\n\0", 3}) != std::string_view::npos;
 }
+
+bool iequals_ascii(std::string_view a, std::string_view b) noexcept {
+	if (a.size() != b.size()) {
+		return false;
+	}
+	for (std::size_t i = 0; i < a.size(); ++i) {
+		const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] + ('a' - 'A')) : a[i];
+		const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] + ('a' - 'A')) : b[i];
+		if (ca != cb) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool validate_content_range(const HttpResponse& response, std::uint64_t offset,
+							std::uint64_t length) {
+	std::string_view content_range;
+	std::size_t range_header_count = 0;
+	for (const auto& [name, value] : response.headers) {
+		if (iequals_ascii(name, "content-range")) {
+			content_range = value;
+			++range_header_count;
+		}
+	}
+	if (range_header_count != 1 || !content_range.starts_with("bytes ") || response.body.empty()) {
+		return false;
+	}
+	content_range.remove_prefix(6);
+	std::uint64_t first = 0;
+	std::uint64_t last = 0;
+	const char* const end = content_range.data() + content_range.size();
+	const std::from_chars_result begin_result =
+		std::from_chars(content_range.data(), content_range.data() + content_range.size(), first);
+	if (begin_result.ec != std::errc{} || begin_result.ptr == end || *begin_result.ptr != '-') {
+		return false;
+	}
+	const std::from_chars_result end_result = std::from_chars(begin_result.ptr + 1, end, last);
+	const std::uint64_t body_size = static_cast<std::uint64_t>(response.body.size());
+	if (end_result.ec != std::errc{} || end_result.ptr == end || *end_result.ptr != '/' ||
+		first != offset || last < first || last - first != body_size - 1 ||
+		(length > 0 && body_size > length)) {
+		return false;
+	}
+	const std::string_view total(end_result.ptr + 1,
+								 static_cast<std::size_t>(end - end_result.ptr - 1));
+	if (total == "*") {
+		return length != 0 && body_size == length;
+	}
+	std::uint64_t size = 0;
+	const std::from_chars_result total_result =
+		std::from_chars(total.data(), total.data() + total.size(), size);
+	if (total_result.ec != std::errc{} || total_result.ptr != end || size <= last) {
+		return false;
+	}
+	const std::uint64_t expected_last =
+		length == 0 ? size - 1 : std::min(offset + (length - 1), size - 1);
+	return last == expected_last;
+}
+
 } // namespace
 
 struct HttpClient::Impl {
@@ -131,7 +242,7 @@ Result<HttpResponse> HttpClient::perform(std::string_view path, const char* rang
 	const HttpClientConfig& config = impl_->config;
 	const std::string url =
 		is_absolute_url(path) ? std::string(path) : config.base_url + std::string(path);
-	if (url.find('\0') != std::string::npos || invalid_header(config.user_agent) ||
+	if (url.empty() || url.find('\0') != std::string::npos || invalid_header(config.user_agent) ||
 		config.timeout < std::chrono::seconds::zero()) {
 		return std::unexpected(Error::invalid_request("Invalid URL, header, or timeout"));
 	}
@@ -141,7 +252,11 @@ Result<HttpResponse> HttpClient::perform(std::string_view path, const char* rang
 	if (!headers) {
 		return std::unexpected(Error::network("Could not allocate HTTP headers"));
 	}
-	ResponseSink sink{{}, config.max_response_bytes};
+	ResponseSink sink{.response = {},
+					  .limit = config.max_response_bytes,
+					  .header_bytes = 0,
+					  .body_overflowed = false,
+					  .header_overflowed = false};
 	CURL* curl = impl_->curl;
 	curl_easy_reset(curl);
 	const long timeout = static_cast<long>(
@@ -170,7 +285,11 @@ Result<HttpResponse> HttpClient::perform(std::string_view path, const char* rang
 		return std::unexpected(Error::network("libcurl rejected a required option"));
 	}
 	const CURLcode result = curl_easy_perform(curl);
-	if (sink.overflowed) {
+	if (sink.header_overflowed) {
+		return std::unexpected(
+			Error::invalid_request("Response headers exceeded internal safety limit"));
+	}
+	if (sink.body_overflowed) {
 		return std::unexpected(
 			Error::invalid_request("Response exceeded HttpClientConfig::max_response_bytes"));
 	}
@@ -181,8 +300,9 @@ Result<HttpResponse> HttpClient::perform(std::string_view path, const char* rang
 		return std::unexpected(Error::network(curl_easy_strerror(result)));
 	}
 	long status = 0;
-	if (curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK) {
-		return std::unexpected(Error::network("libcurl did not return HTTP status"));
+	if (curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK || status < 0 ||
+		status > std::numeric_limits<std::int16_t>::max()) {
+		return std::unexpected(Error::network("libcurl returned an invalid HTTP status"));
 	}
 	sink.response.status_code = static_cast<std::int16_t>(status);
 	return std::move(sink.response);
@@ -191,68 +311,24 @@ Result<HttpResponse> HttpClient::perform(std::string_view path, const char* rang
 Result<HttpResponse> HttpClient::get(std::string_view path) const {
 	return perform(path, nullptr);
 }
+
 Result<HttpResponse> HttpClient::get_range(std::string_view path, std::uint64_t offset,
 										   std::uint64_t length) const {
-	if (length > 0 && length - 1 > std::numeric_limits<std::uint64_t>::max() - offset) {
+	if (!validate_byte_range(offset, length)) {
 		return std::unexpected(Error::invalid_request("Byte range overflow"));
 	}
 	std::string range = std::to_string(offset) + "-";
 	if (length > 0) {
-		range += std::to_string(offset + length - 1);
+		range += std::to_string(offset + (length - 1));
 	}
 	Result<HttpResponse> response = perform(path, range.c_str());
 	if (response && response->status_code >= 200 && response->status_code < 300 &&
 		response->status_code != 206) {
 		return std::unexpected(Error::network("Server ignored the requested byte range"));
 	}
-	if (response && response->status_code == 206) {
-		std::string_view content_range;
-		for (const auto& [name, value] : response->headers) {
-			std::string lower = name;
-			for (char& c : lower) {
-				if (c >= 'A' && c <= 'Z') {
-					c = static_cast<char>(c + ('a' - 'A'));
-				}
-			}
-			if (lower == "content-range") {
-				content_range = value;
-			}
-		}
-		const auto invalid = []() -> Result<HttpResponse> {
-			return std::unexpected(Error::network("Invalid Content-Range response"));
-		};
-		if (!content_range.starts_with("bytes ") || response->body.empty()) {
-			return invalid();
-		}
-		content_range.remove_prefix(6);
-		std::uint64_t first = 0, last = 0;
-		const char* end = content_range.data() + content_range.size();
-		const std::from_chars_result begin_result =
-			std::from_chars(content_range.data(), end, first);
-		if (begin_result.ec != std::errc{} || begin_result.ptr == end || *begin_result.ptr != '-') {
-			return invalid();
-		}
-		const std::from_chars_result end_result = std::from_chars(begin_result.ptr + 1, end, last);
-		if (end_result.ec != std::errc{} || end_result.ptr == end || *end_result.ptr != '/' ||
-			first != offset || last < first || last - first != response->body.size() - 1 ||
-			(length > 0 && response->body.size() > length)) {
-			return invalid();
-		}
-		const std::string_view total(end_result.ptr + 1,
-									 static_cast<std::size_t>(end - end_result.ptr - 1));
-		if (total == "*" && (length == 0 || response->body.size() != length)) {
-			return invalid();
-		}
-		if (total != "*") {
-			std::uint64_t size = 0;
-			const std::from_chars_result total_result = std::from_chars(total.data(), end, size);
-			if (total_result.ec != std::errc{} || total_result.ptr != end || size <= last) {
-				return invalid();
-			}
-			if (last != (length == 0 ? size - 1 : std::min(offset + length - 1, size - 1))) {
-				return invalid();
-			}
-		}
+	if (response && response->status_code == 206 &&
+		!validate_content_range(*response, offset, length)) {
+		return std::unexpected(Error::network("Invalid Content-Range response"));
 	}
 	return response;
 }
@@ -264,4 +340,5 @@ const HttpClientConfig& HttpClient::config() const noexcept {
 	static const HttpClientConfig moved_from{.base_url = {}, .user_agent = {}};
 	return moved_from;
 }
+
 } // namespace grib

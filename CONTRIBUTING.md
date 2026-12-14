@@ -1,21 +1,23 @@
 # Contributing to grib-cpp
 
 Thanks for your interest in contributing. This guide covers the local
-build flow, code style expectations, and PR conventions used in this
-repo. For security-vulnerability reports, see [SECURITY.md](SECURITY.md)
-— do **not** open a public issue for those.
+build flow, sanitizers, static analysis, fuzzing, consumer verification,
+and PR conventions used in this repository. For security-vulnerability
+reports, see [SECURITY.md](SECURITY.md) — do **not** open a public issue
+for those.
 
 ## Dependency policy (read this first)
 
-This project uses **ECMWF ecCodes** (Apache-2.0), built from a pinned
-source revision as a static ExternalProject.
+This project uses **ECMWF ecCodes 2.50.0** (Apache-2.0) and **libaec 1.1.8**
+(BSD-2-Clause), built from SHA-256-verified source archives as static
+ExternalProjects with `ENABLE_MEMFS=ON` and offline `ecbuild 3.16.0` staging.
 
 **NCEPLIBS-g2c is LGPL-3.0 and MUST NOT be added.** It would impose
 relink / corresponding-source obligations on every downstream consumer of
-this MIT, statically-linked SDK, which defeats the point of the house
-pattern. `wgrib2` is also off-limits (mixed/GNU licensing, CLI-first). Do
-not introduce either, and do not add `aws-sdk-cpp` — anonymous public S3
-buckets need no SigV4, so plain libcurl `CURLOPT_RANGE` is sufficient.
+this MIT, statically-linked SDK. `wgrib2` is also off-limits (mixed/GNU
+licensing, CLI-first). Do not introduce either, and do not add
+`aws-sdk-cpp` — anonymous public S3 buckets need no request signing, so
+plain libcurl `CURLOPT_RANGE` is sufficient.
 
 ## Getting started
 
@@ -23,73 +25,155 @@ buckets need no SigV4, so plain libcurl `CURLOPT_RANGE` is sufficient.
 git clone https://github.com/Reddimus/grib-cpp.git
 cd grib-cpp
 
-# One-time: install build deps (Ubuntu 24.04 example).
-# python3 is a BUILD-time dep (ecCodes ENABLE_MEMFS embeds the GRIB
-# definition tree into the static archive); there is no runtime python.
-sudo apt install -y build-essential cmake clang-format git python3 \
-    libcurl4-openssl-dev libopenjp2-7-dev libpng-dev libaec-dev zlib1g-dev
+# Ubuntu 24.04 dependencies (python3 is build-only for ecCodes MEMFS).
+sudo apt install -y build-essential cmake ninja-build clang-format-18 \
+    clang-tidy-18 python3 doxygen libcurl4-openssl-dev \
+    libopenjp2-7-dev libpng-dev zlib1g-dev
+
+# macOS dependencies.
+brew install cmake ninja llvm@18 doxygen curl openjpeg libpng
 
 make build      # CMake configure + Release build (also builds ecCodes + libaec)
-make test       # Run unit tests (ctest)
+make test       # Run unit, property, and fuzz-corpus tests (ctest)
 ```
 
-The first build clones + compiles ecCodes (and libaec, and bootstraps
-ecbuild) — it is slow once, then cached under `build/`. macOS uses
-Homebrew (`brew install curl openjpeg libpng libaec`); see the CI
-workflow for exact invocations. There is no Windows build.
+The first build compiles ecCodes 2.50.0 and libaec 1.1.8 once and caches
+them inside `build/`.
 
 ## Development workflow
 
 ```bash
-make debug          # Separate Debug build; sanitizers require an explicit CMake option
-make test           # Run unit tests (ctest)
-make lint           # clang-format --dry-run + cpp_auto_audit
+make debug          # Separate Debug build in build-debug/
+make test           # Run unit, property, and corpus replay tests
+make lint           # clang-format --dry-run + cpp_auto_audit.py
 make format         # Apply clang-format in place
+make tidy           # Run clang-tidy on src/ and examples/
+make docs           # Build Doxygen API docs (WARN_AS_ERROR=FAIL_ON_WARNINGS)
+make bench          # Build and dry-run Google Benchmark suite
+make consumers      # Verify relocated install + FetchContent consumers
 make coverage       # lcov coverage report (Debug build)
-make clean          # Remove Release and Debug build directories
+make clean          # Remove all build directories and docs/html
 ```
 
-Always run `make lint` (or `make pre-commit`) before pushing — CI gates
-on both `clang-format --dry-run` AND `cpp_auto_audit.py`.
+Always run `make pre-commit` and `make lint-md` before opening a PR — CI
+gates on `clang-format-18`, `cpp_auto_audit.py`, `clang-tidy`, Doxygen,
+and `markdownlint-cli2`.
+
+## Sanitizers & static analysis
+
+### ASan + UBSan (strict non-recovering)
+
+```bash
+cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+    -DGRIB_ENABLE_SANITIZERS=ON -DGRIB_WARNINGS_AS_ERRORS=ON
+cmake --build build-asan
+ASAN_OPTIONS=detect_leaks=1:abort_on_error=1:halt_on_error=1 \
+UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+    ctest --test-dir build-asan --output-on-failure
+```
+
+### ThreadSanitizer (TSan)
+
+```bash
+cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+    -DGRIB_ENABLE_THREAD_SANITIZER=ON -DGRIB_WARNINGS_AS_ERRORS=ON
+cmake --build build-tsan
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-tsan --output-on-failure
+```
+
+### `clang-tidy`
+
+```bash
+make tidy CLANG_TIDY=clang-tidy-18
+```
+
+## libFuzzer workflow (LLVM Clang only)
+
+`GRIB_BUILD_FUZZERS=ON` requires upstream LLVM Clang (not AppleClang, GCC,
+or MSVC) and is mutually exclusive with TSan, benchmarks, and installation.
+Run exploration into a scratch directory so mutated artifacts never pollute
+the committed corpus under `tests/fuzz/corpus/`:
+
+```bash
+# On macOS use Homebrew LLVM, e.g. $(brew --prefix llvm)/bin/clang++
+cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -DCMAKE_CXX_COMPILER=clang++-19 -DCMAKE_C_COMPILER=clang-19 \
+    -DGRIB_BUILD_FUZZERS=ON -DGRIB_BUILD_TESTS=OFF -DGRIB_BUILD_EXAMPLES=OFF
+cmake --build build-fuzz
+
+# Deterministic corpus replay (same command as CI):
+./build-fuzz/tests/fuzz/fuzz_grib_handle -runs=0 \
+    tests/fixtures/sample_2t.grib2 tests/fuzz/corpus/grib_handle/*
+./build-fuzz/tests/fuzz/fuzz_grib_sidecar -runs=0 \
+    tests/fuzz/corpus/grib_sidecar/*
+
+# Bounded exploratory fuzzing in a temporary scratch directory:
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+mkdir -p "$scratch/handle" "$scratch/sidecar"
+./build-fuzz/tests/fuzz/fuzz_grib_handle "$scratch/handle" \
+    tests/fuzz/corpus/grib_handle -artifact_prefix="$scratch/" -runs=2000 -max_len=4096
+./build-fuzz/tests/fuzz/fuzz_grib_sidecar "$scratch/sidecar" \
+    tests/fuzz/corpus/grib_sidecar -artifact_prefix="$scratch/" -runs=2000 -max_len=4096
+```
+
+If fuzzing finds a regression input, minimize it (`-minimize_crash=1`),
+commit the minimal file under `tests/fuzz/corpus/`, and verify
+`grib_fuzz_corpus_test` passes under ASan + UBSan.
+
+## Consumer verification
+
+Run `make consumers` whenever changing `CMakeLists.txt`,
+`cmake/BuildEccodes.cmake`, `cmake/gribConfig.cmake.in`, or public headers.
+It verifies:
+
+- Installing to a prefix and moving it to a relocated directory works without
+  referencing the original build tree.
+- Private vendor archives (`libeccodes.a`, `libeccodes_memfs.a`, `libaec.a`,
+  `libsz.a`) and upstream licenses are shipped in the install prefix.
+- Neither `<eccodes.h>` nor Glaze/GoogleTest headers leak into installed
+  include paths or consumer `compile_commands.json`.
+- Both `find_package(grib CONFIG REQUIRED)` and `FetchContent` consumers
+  decode `tests/fixtures/sample_2t.grib2` cleanly.
 
 ## Code style
 
-- **C++23**: `std::expected<T, Error>` for all error-returning
-  operations, Result errors for expected failures; allocation failures can throw.
-- **No `auto`** for local variable declarations. Carve-outs: structured
-  bindings, lambda closures, iterator-like results (`.find()` etc).
-- **Formatting**: `.clang-format` (LLVM base, tabs, 100-col). `make
-  format` applies it.
-- **Includes**: project headers first, then system (clang-format
-  `SortIncludes`).
-- **JSON**: the ECMWF `.index` is parsed with **Glaze** (`glz::generic_u64`).
-  The NOMADS `.idx` is plain text — no JSON. Keep the two sidecar parsers
-  strictly separate; never share param-vocabulary logic between them.
-- **ecCodes** is wrapped behind `grib/handle.hpp` only. Public headers do
-  NOT include `<eccodes.h>` (it stays a private build dependency).
+- **C++23**: `std::expected<T, Error>` for all fallible operations; never
+  unwind exceptions through libcurl or ecCodes C callbacks.
+- **Explicit local types**: no bare local `auto` (enforced by
+  `tools/cpp_auto_audit.py`; structured bindings, lambda closures, and
+  iterator helpers are permitted).
+- **Formatting**: `.clang-format` (LLVM base, tabs, 100 columns). Run
+  `make format` before committing.
+- **Zero 6-line duplicate blocks** in `src/` and `include/`: factor shared
+  helpers cleanly.
+- **Sidecar separation**: parse NOMADS `.idx` (plain text) and ECMWF `.index`
+  (NDJSON via Glaze `glz::generic_u64`) strictly separately; never mix their
+  parameter vocabularies.
+- **Private decoder boundary**: `<eccodes.h>` is included only inside
+  `src/decode/handle.cpp`, never in `include/grib/`.
 
 ## PR conventions
 
 - Branch names: `feat/...`, `fix/...`, `docs/...`, `chore/...`,
   `test/...`, `build/...`, `ci/...`, `refactor/...`.
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/).
-- Squash + delete branch on merge. PR titles become the squash subject.
-- Update `CHANGELOG.md` under `## [Unreleased]` for any user-visible
-  change. Keep-a-Changelog sub-headers: Added / Changed / Fixed / Removed.
-- CI must pass on Ubuntu 24.04 + macOS + markdown-lint before merge.
+- Squash and delete branch on merge.
+- Update `CHANGELOG.md` under `## [Unreleased]` for any user-visible change.
+- Keep all CI checks green (Linux x86_64/ARM64, macOS, Windows manifest,
+  `clang-tidy`, ASan+UBSan, TSan, libFuzzer replay, benchmarks, Doxygen,
+  and markdown-lint).
 
 ## Release process
 
 ```bash
-# 1. Update CMakeLists.txt VERSION and CHANGELOG.md [Unreleased] -> [vX.Y.Z]
-# 2. Commit and merge the release preparation through a passing PR.
+# 1. Update CMakeLists.txt VERSION, docs/Doxyfile, packaging manifests, and CHANGELOG.md.
+# 2. Merge release preparation through a passing PR.
 # 3. On verified main: git tag -s vX.Y.Z -m "Release vX.Y.Z"
-# 4. git push origin vX.Y.Z   # release.yml auto-publishes
+# 4. git push origin vX.Y.Z   # release.yml publishes the GitHub Release
 ```
 
-`release.yml` hard-fails if the tag does not equal the CMakeLists
-`project(grib-cpp VERSION ...)` field. Semver: MINOR for new public API,
-PATCH for fixes/docs/CI.
+`release.yml` hard-fails if the tag does not match `project(grib-cpp VERSION ...)`.
 
 ## License
 

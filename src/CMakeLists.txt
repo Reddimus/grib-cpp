@@ -67,6 +67,10 @@ add_library(grib::grib ALIAS grib)
 target_include_directories(grib_models SYSTEM PRIVATE ${glaze_SOURCE_DIR}/include)
 target_include_directories(grib_decode SYSTEM PRIVATE ${ECCODES_INCLUDE})
 
+foreach(_grib_target IN ITEMS grib_core grib_http grib_models grib_decode grib_api)
+    grib_apply_warnings(${_grib_target})
+endforeach()
+
 if(WIN32)
     target_compile_definitions(grib_http PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()

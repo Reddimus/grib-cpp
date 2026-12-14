@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+/// @file retry.hpp
+/// @brief Exponential backoff retry policy and RetryingClient wrapper.
+
 #include "grib/error.hpp"
 #include "grib/http_client.hpp"
 
@@ -15,42 +18,46 @@
 
 namespace grib {
 
-/// Retry policy configuration
-/// Fields ordered for minimal padding; narrowed types reduce cache footprint.
+/// Retry policy configuration with exponential backoff and jitter.
+///
+/// Fields are ordered for compact alignment.
 struct RetryPolicy {
-	std::chrono::milliseconds initial_delay{500};
-	std::chrono::milliseconds max_delay{30000};
-	double backoff_multiplier{2.0};
-	double jitter_factor{0.1};	  // Random jitter as fraction of delay
-	std::uint8_t max_attempts{3}; // max 255 attempts (UINT8_MAX)
-	bool retry_on_network_error{true};
-	bool retry_on_rate_limit{true};
-	bool retry_on_server_error{true}; // 5xx errors
+	std::chrono::milliseconds initial_delay{500}; ///< Base delay before the first retry
+	std::chrono::milliseconds max_delay{30000};	  ///< Upper clamp on computed retry delay
+	double backoff_multiplier{2.0};				  ///< Per-attempt exponential growth factor
+	double jitter_factor{0.1};					  ///< Symmetric random jitter fraction in `[0, 1]`
+	std::uint8_t max_attempts{3};				  ///< Total attempts including initial call
+	bool retry_on_network_error{true};			  ///< Retry NetworkError and Timeout failures
+	bool retry_on_rate_limit{true};				  ///< Retry HTTP 429 / RateLimited responses
+	bool retry_on_server_error{true};			  ///< Retry HTTP 5xx / ServerError responses
 };
 
-/// Result of a retry operation
-/// Reordered for optimal packing.
+/// Summary metadata for a retry sequence.
 struct RetryResult {
-	std::chrono::milliseconds total_delay;
-	std::uint8_t attempts_made; // max 255 attempts
-	bool succeeded;
+	std::chrono::milliseconds total_delay{0}; ///< Cumulative backoff time slept
+	std::uint8_t attempts_made{0};			  ///< Number of attempts executed
+	bool succeeded{false};					  ///< True if an attempt succeeded
 };
 
-/// Determines if a response should be retried
+/// Determine whether an HTTP response should be retried under @p policy.
+/// @param response Completed HTTP response.
+/// @param policy Retry policy flags.
+/// @return True if the status code is eligible for retry.
 [[nodiscard]] inline bool should_retry(const HttpResponse& response,
 									   const RetryPolicy& policy) noexcept {
-	// HTTP 429 indicates rate limiting
 	if (policy.retry_on_rate_limit && response.status_code == 429) {
 		return true;
 	}
-	// Server errors (5xx)
 	if (policy.retry_on_server_error && response.status_code >= 500 && response.status_code < 600) {
 		return true;
 	}
 	return false;
 }
 
-/// Determines if an error should be retried
+/// Determine whether a structured Error should be retried under @p policy.
+/// @param error Failure returned by an attempt.
+/// @param policy Retry policy flags.
+/// @return True if the error category is eligible for retry.
 [[nodiscard]] inline bool should_retry(const Error& error, const RetryPolicy& policy) noexcept {
 	if (policy.retry_on_network_error && error.code == ErrorCode::NetworkError) {
 		return true;
@@ -67,7 +74,10 @@ struct RetryResult {
 	return false;
 }
 
-/// Calculate delay for a retry attempt with exponential backoff and jitter
+/// Compute the bounded backoff delay with jitter for 1-based retry @p attempt.
+/// @param attempt 1-based attempt number that just failed.
+/// @param policy Retry policy controlling growth, clamping, and jitter.
+/// @return Clamped sleep duration in milliseconds.
 [[nodiscard]] inline std::chrono::milliseconds calculate_retry_delay(std::uint8_t attempt,
 																	 const RetryPolicy& policy) {
 	const std::chrono::milliseconds maximum =
@@ -94,51 +104,54 @@ struct RetryResult {
 	return std::chrono::milliseconds{static_cast<std::int64_t>(delay_ms)};
 }
 
-/// Execute an HTTP request with retry logic
+/// Execute an HTTP callable with automatic retries according to @p policy.
+/// @tparam Operation Nullary callable returning `Result<HttpResponse>`.
+/// @param operation Request callable to invoke per attempt.
+/// @param policy Retry configuration.
+/// @return Final response or error once succeeded or attempts are exhausted.
 template <typename Operation>
 [[nodiscard]] Result<HttpResponse> with_retry(Operation&& operation, const RetryPolicy& policy) {
 	for (std::uint8_t attempt = 1; attempt <= policy.max_attempts; ++attempt) {
 		Result<HttpResponse> result = operation();
-
-		if (result.has_value()) {
-			// Check if we should retry based on response
-			if (should_retry(*result, policy) && attempt < policy.max_attempts) {
-				std::chrono::milliseconds delay = calculate_retry_delay(attempt, policy);
-				std::this_thread::sleep_for(delay);
-				continue;
-			}
-			return result;
-		}
-
-		// Check if we should retry based on error
-		if (should_retry(result.error(), policy) && attempt < policy.max_attempts) {
-			std::chrono::milliseconds delay = calculate_retry_delay(attempt, policy);
-			std::this_thread::sleep_for(delay);
+		const bool retryable = result.has_value() ? should_retry(*result, policy)
+												  : should_retry(result.error(), policy);
+		if (retryable && attempt < policy.max_attempts) {
+			std::this_thread::sleep_for(calculate_retry_delay(attempt, policy));
 			continue;
 		}
-
 		return result;
 	}
 
 	return std::unexpected(Error::network("Max retry attempts exceeded"));
 }
 
-/// HTTP client wrapper with automatic retries
+/// Non-owning wrapper around @ref HttpClient that retries transient failures.
 class RetryingClient {
 public:
+	/// Wrap an existing HttpClient with retry behavior.
+	/// @param client Non-owning reference to the underlying HttpClient.
+	/// @param policy Backoff and retry eligibility policy.
 	RetryingClient(HttpClient& client, RetryPolicy policy = {});
 
-	/// Make a GET request with retries
+	/// Make a full HTTP GET request with retries.
+	/// @param path Absolute URL or relative path.
+	/// @return HTTP response or final Error.
 	[[nodiscard]] Result<HttpResponse> get(std::string_view path);
 
-	/// Make a validated byte-range GET with retries.
+	/// Make a validated byte-range HTTP GET request with retries.
+	/// @param path Absolute URL or relative path.
+	/// @param offset Starting byte offset (inclusive).
+	/// @param length Byte count (0 for open-ended range).
+	/// @return HTTP response or final Error.
 	[[nodiscard]] Result<HttpResponse> get_range(std::string_view path, std::uint64_t offset,
 												 std::uint64_t length);
 
-	/// Get the retry policy
+	/// Return the current retry policy.
+	/// @return Reference to the active RetryPolicy.
 	[[nodiscard]] const RetryPolicy& policy() const noexcept;
 
-	/// Set the retry policy
+	/// Replace the active retry policy.
+	/// @param policy New RetryPolicy to apply to subsequent requests.
 	void set_policy(RetryPolicy policy) noexcept;
 
 private:

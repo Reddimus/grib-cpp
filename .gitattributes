@@ -1,0 +1,3 @@
+tests/fuzz/corpus/** -text
+tests/fixtures/*.grib2 -text
+docs/assets/*.gif -text

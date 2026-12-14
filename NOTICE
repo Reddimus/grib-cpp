@@ -6,12 +6,12 @@ This product builds and statically links the following third-party
 components. grib-cpp's own source is MIT; these dependencies retain their
 own (permissive, non-copyleft) licenses:
 
-- ECMWF ecCodes 2.47.0 — Apache License 2.0
+- ECMWF ecCodes 2.50.0 — Apache License 2.0
   Copyright 2005- ECMWF.  https://github.com/ecmwf/eccodes
-  (ecCodes self-fetches ecbuild 3.12.0, also Apache-2.0, at build time.)
+  (Built with ecbuild 3.16.0, also Apache-2.0, at build time.)
 
-- libaec 1.1.6 — BSD 2-Clause License
-  https://gitlab.dkrz.de/k202009/libaec
+- libaec 1.1.8 — BSD 2-Clause License
+  https://github.com/MathisRosenhauer/libaec
 
 - OpenJPEG — BSD 2-Clause License (JPEG2000 / GRIB2 DRT 5.40)
 
@@ -19,7 +19,7 @@ own (permissive, non-copyleft) licenses:
 
 - zlib — zlib License
 
-- Glaze v9.0.0 — MIT License  https://github.com/stephenberry/glaze
+- Glaze v9.1.0 — MIT License  https://github.com/stephenberry/glaze
 
 This build uses the components above. In particular,
 NCEPLIBS-g2c (LGPL-3.0) is deliberately NOT used — see CONTRIBUTING.md.

@@ -8,9 +8,11 @@
 #include "grib/handle.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -19,13 +21,20 @@
 
 namespace {
 
-std::string read_fixture() {
-	const std::string path = std::string(GRIB_FIXTURES_DIR) + "/sample_2t.grib2";
+std::string read_file(const std::string& path) {
 	std::ifstream f(path, std::ios::binary);
 	if (!f) {
 		return {};
 	}
 	return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+std::string read_fixture() {
+	return read_file(std::string(GRIB_FIXTURES_DIR) + "/sample_2t.grib2");
+}
+
+std::string read_corpus_seed(const std::string& name) {
+	return read_file(std::string(GRIB_FUZZ_CORPUS_DIR) + "/grib_handle/" + name);
 }
 
 std::span<const std::byte> as_bytes(const std::string& s) {
@@ -148,4 +157,94 @@ TEST(GribHandle, CachedNearestSearchSurvivesMoves) {
 	ASSERT_TRUE(third->nearest(0, 0));
 	*third = std::move(second);
 	EXPECT_DOUBLE_EQ(third->nearest(40.7128, -74.0060).value(), *expected);
+}
+
+TEST(GribHandle, RejectsMalformedSectionFramingAndBadCoords) {
+	for (const char* seed :
+		 {"03_empty.bin", "04_truncated_header.bin", "05_truncated_sec0.bin", "06_missing_7777.bin",
+		  "07_overflow_total_len.bin", "08_zero_section_len.bin", "09_overflow_section_len.bin",
+		  "10_bogus_section_num.bin", "11_grib1_truncated.bin"}) {
+		SCOPED_TRACE(seed);
+		const std::string raw = read_corpus_seed(seed);
+		EXPECT_FALSE(grib::GribHandle::from_bytes(as_bytes(raw)).has_value());
+	}
+
+	const std::string buf = read_fixture();
+	ASSERT_FALSE(buf.empty());
+	const grib::Result<grib::GribHandle> h = grib::GribHandle::from_bytes(as_bytes(buf));
+	ASSERT_TRUE(h);
+	EXPECT_FALSE(h->nearest(std::numeric_limits<double>::quiet_NaN(), 0.0));
+	EXPECT_FALSE(h->nearest(91.0, 0.0));
+	EXPECT_FALSE(h->nearest(0.0, std::numeric_limits<double>::infinity()));
+	EXPECT_FALSE(h->get_string(std::string("short\0Name", 10)));
+
+	// Regressions: huge Ni (1.07e9), bitsPerValue > 64, and unknown-template leaks must fail
+	// safely.
+	for (const char* reg : {"13_oom_huge_ni_regression.grib2", "14_bpv_over_64_regression.grib2"}) {
+		SCOPED_TRACE(reg);
+		const std::string seed = read_corpus_seed(reg);
+		ASSERT_FALSE(seed.empty());
+		const grib::Result<grib::GribHandle> reg_h = grib::GribHandle::from_bytes(as_bytes(seed));
+		if (reg_h) {
+			EXPECT_FALSE(reg_h->nearest(40.7128, -74.0060).has_value());
+			EXPECT_FALSE(reg_h->values().has_value());
+		}
+	}
+	{
+		const std::string seed = read_corpus_seed("15_unknown_template_leak_regression.grib2");
+		ASSERT_FALSE(seed.empty());
+		EXPECT_FALSE(grib::GribHandle::from_bytes(as_bytes(seed)).has_value());
+	}
+}
+
+TEST(GribHandle, NormalizesBitmapMissingValuesToNaNAndRejectsMaskedNearest) {
+	const std::string masked = read_corpus_seed("02_minimal_bitmap_2x2.grib2");
+	ASSERT_FALSE(masked.empty());
+	const grib::Result<grib::GribHandle> h = grib::GribHandle::from_bytes(as_bytes(masked));
+	ASSERT_TRUE(h.has_value()) << h.error().message;
+
+	const grib::Result<std::vector<double>> vals = h->values();
+	ASSERT_TRUE(vals.has_value()) << vals.error().message;
+	ASSERT_EQ(vals->size(), 4U);
+	EXPECT_DOUBLE_EQ((*vals)[0], 285.0);
+	EXPECT_TRUE(std::isnan((*vals)[1]));
+	EXPECT_DOUBLE_EQ((*vals)[2], 290.0);
+	EXPECT_TRUE(std::isnan((*vals)[3]));
+
+	// Unmasked grid point (40.0 N, 285.0 E == -75.0 W) decodes cleanly.
+	const grib::Result<double> ok_pt = h->nearest(40.0, -75.0);
+	ASSERT_TRUE(ok_pt.has_value()) << ok_pt.error().message;
+	EXPECT_DOUBLE_EQ(*ok_pt, 285.0);
+
+	// Masked grid point (40.0 N, 286.0 E == -74.0 W) fails with DecodeError instead of 9999.
+	const grib::Result<double> masked_pt = h->nearest(40.0, -74.0);
+	ASSERT_FALSE(masked_pt.has_value());
+	EXPECT_EQ(masked_pt.error().code, grib::ErrorCode::DecodeError);
+}
+
+TEST(GribFile, IteratesMultiMessageBufferAndDetectsTrailingTruncation) {
+	const std::string single = read_corpus_seed("01_minimal_2x2.grib2");
+	ASSERT_FALSE(single.empty());
+	const std::string doubled = single + single;
+	grib::Result<grib::GribFile> file = grib::GribFile::open(as_bytes(doubled));
+	ASSERT_TRUE(file);
+
+	int count = 0;
+	while (true) {
+		grib::Result<std::optional<grib::GribHandle>> next = file->next();
+		ASSERT_TRUE(next.has_value()) << next.error().message;
+		if (!next->has_value()) {
+			break;
+		}
+		++count;
+	}
+	EXPECT_EQ(count, 2);
+
+	const std::string truncated_tail = single + single.substr(0, 24);
+	grib::Result<grib::GribFile> bad_file = grib::GribFile::open(as_bytes(truncated_tail));
+	ASSERT_TRUE(bad_file);
+	const grib::Result<std::optional<grib::GribHandle>> first = bad_file->next();
+	ASSERT_TRUE(first && first->has_value());
+	const grib::Result<std::optional<grib::GribHandle>> second = bad_file->next();
+	EXPECT_FALSE(second.has_value());
 }

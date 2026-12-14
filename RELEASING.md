@@ -19,13 +19,14 @@ by reproducible evidence:
   `FetchContent` consumer tests, and live feed smoke verification without
   redundant bloat.
 - **Documentation:** accurate, concise `README.md`, `CONTRIBUTING.md`,
-  `CHANGELOG.md`, platform support boundaries (Linux/macOS), and examples.
+  `CHANGELOG.md`, platform support boundaries (Linux/macOS/Windows), and
+  examples.
 - **Visual aids:** use images, videos, GIFs, SVGs, and Mermaid diagrams
   wherever they clarify architecture, sidecar/range fetch pipelines, or
   workflows as much as reasonably possible.
 - **Time/space complexity and performance:** measured GRIB decoding throughput,
   partial-range bandwidth savings, memory footprint, and static archive size.
-- **UI/UX, animations, and visual fidelity** *(where applicable to generated
+- **UI/UX, animations, and visual fidelity** *(where applicable to rendered
   docs or CLI/example output)*: clear hierarchy, scannable layout, and readable
   presentation.
 - **User and contributor friendliness:** clear onboarding for both
@@ -50,9 +51,15 @@ releases.
    tests, and Markdown lint (`npx --yes markdownlint-cli2 "**/*.md"`).
 2. Confirm installed packages include ecCodes, MEMFS, libaec archives, and
    upstream licenses.
-3. Confirm `CMakeLists.txt` `PROJECT_VERSION` matches `X.Y.Z` and
-   `CHANGELOG.md` contains a populated `## [X.Y.Z]` section.
-4. Merge passing PRs to the default branch and confirm Linux and macOS CI runs
-   are green.
+3. Confirm version `X.Y.Z` matches across `CMakeLists.txt` (`PROJECT_VERSION`),
+   `vcpkg.json`, `ports/grib-cpp/vcpkg.json`, `Formula/grib-cpp.rb`,
+   `docs/Doxyfile`, `include/grib/http_client.hpp`,
+   `tests/consumer/CMakeLists.txt`, and `CHANGELOG.md` (`## [X.Y.Z]`).
+4. Merge passing PRs to the default branch and confirm Linux, macOS, and
+   Windows CI runs are green.
 5. Push a signed `vX.Y.Z` tag and verify `.github/workflows/release.yml`
    publishes the GitHub Release cleanly.
+6. After publishing `vX.Y.Z`, download the release tarball, compute its
+   SHA-256 and SHA-512 checksums, and open a follow-up PR pinning `sha256` in
+   `Formula/grib-cpp.rb`, `SHA512` in `ports/grib-cpp/portfile.cmake`, and the
+   matching `git-tree` in `versions/` (if present).

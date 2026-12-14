@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "grib-cpp",
+  "version-semver": "0.3.0",
+  "description": "C++23 GRIB2 byte-range sidecar, HTTP range fetch, and static ecCodes decoding SDK",
+  "homepage": "https://github.com/Reddimus/grib-cpp",
+  "license": "MIT",
+  "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489",
+  "supports": "!uwp",
+  "dependencies": [
+    "curl",
+    "openjpeg",
+    "libpng",
+    "zlib"
+  ]
+}

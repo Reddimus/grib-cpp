@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 376" role="img" aria-label="grib-cpp byte-range coalescing and static MEMFS ecCodes architecture">
+  <defs>
+    <style>
+      .bg { fill: #0f172a; }
+      .card { fill: #1e293b; stroke: #334155; stroke-width: 1.5; }
+      .accent { fill: #0ea5e9; }
+      .badge-green { fill: #10b981; }
+      .badge-amber { fill: #f59e0b; }
+      .title { font: 700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #f8fafc; }
+      .subtitle { font: 500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #94a3b8; }
+      .box-title { font: 700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #f8fafc; }
+      .box-body { font: 400 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #cbd5e1; }
+      .mono { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #7dd3fc; }
+      .pill { font: 700 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #0f172a; }
+      .arrow { stroke: #38bdf8; stroke-width: 2.2; fill: none; marker-end: url(#arrowhead); }
+      .dashed { stroke: #64748b; stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+    </style>
+    <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#38bdf8" />
+    </marker>
+  </defs>
+
+  <rect class="bg" width="960" height="376" rx="14" />
+
+  <text x="28" y="38" class="title">grib-cpp Byte-Range Pipeline &amp; Static MEMFS Architecture</text>
+  <text x="28" y="58" class="subtitle">Download ~100 KB–1 MB per selected weather field instead of a ~500 MB full GRIB2 model file</text>
+
+  <!-- Step 1: Cloud Object Store -->
+  <rect class="card" x="28" y="84" width="192" height="170" rx="10" />
+  <rect class="badge-amber" x="40" y="96" width="122" height="20" rx="4" />
+  <text x="48" y="110" class="pill">REMOTE MODEL FILE</text>
+  <text x="40" y="136" class="box-title">NOAA S3 / ECMWF</text>
+  <text x="40" y="156" class="box-body">Full GRIB2: ~300–500 MB</text>
+  <text x="40" y="176" class="mono">.idx    (plain text)</text>
+  <text x="40" y="194" class="mono">.index  (NDJSON)</text>
+  <text x="40" y="216" class="box-body">Tiny sidecar (~30–80 KB)</text>
+  <text x="40" y="234" class="box-body">lists every record offset</text>
+
+  <!-- Step 2: Sidecar + Coalesce -->
+  <rect class="card" x="256" y="84" width="212" height="170" rx="10" />
+  <rect class="accent" x="268" y="96" width="150" height="20" rx="4" />
+  <text x="276" y="110" class="pill">1. PARSE &amp; COALESCE</text>
+  <text x="268" y="136" class="box-title">grib_models (Glaze)</text>
+  <text x="268" y="156" class="mono">parse_nomads_idx()</text>
+  <text x="268" y="174" class="mono">parse_ecmwf_index()</text>
+  <text x="268" y="194" class="mono">select() + coalesce_ranges()</text>
+  <text x="268" y="216" class="box-body">Exact uint64 offsets, merges</text>
+  <text x="268" y="234" class="box-body">nearby records (bounded gap)</text>
+
+  <!-- Step 3: Validated HTTP 206 -->
+  <rect class="card" x="504" y="84" width="200" height="170" rx="10" />
+  <rect class="accent" x="516" y="96" width="134" height="20" rx="4" />
+  <text x="524" y="110" class="pill">2. HTTP 206 RANGE</text>
+  <text x="516" y="136" class="box-title">grib_http (libcurl)</text>
+  <text x="516" y="156" class="mono">Range: bytes=A-B</text>
+  <text x="516" y="176" class="box-body">Enforces HTTP 206 status</text>
+  <text x="516" y="194" class="box-body">Validates Content-Range</text>
+  <text x="516" y="212" class="box-body">Bounded response limit</text>
+  <text x="516" y="234" class="mono">slice_entry() -&gt; record</text>
+
+  <!-- Step 4: Static MEMFS ecCodes -->
+  <rect class="card" x="740" y="84" width="192" height="170" rx="10" />
+  <rect class="badge-green" x="752" y="96" width="150" height="20" rx="4" />
+  <text x="760" y="110" class="pill">3. DECODE &amp; EXTRACT</text>
+  <text x="752" y="136" class="box-title">grib_decode + grib_api</text>
+  <text x="752" y="156" class="mono">GribHandle / GribFile</text>
+  <text x="752" y="176" class="box-body">Static ecCodes 2.50.0</text>
+  <text x="752" y="194" class="box-body">MEMFS tables baked in .a</text>
+  <text x="752" y="212" class="box-body">Bitmap -&gt; NaN / guard</text>
+  <text x="752" y="234" class="mono">extract_point() -&gt; K</text>
+
+  <!-- Arrows -->
+  <line class="arrow" x1="220" y1="168" x2="252" y2="168" />
+  <line class="arrow" x1="468" y1="168" x2="500" y2="168" />
+  <line class="arrow" x1="704" y1="168" x2="736" y2="168" />
+
+  <!-- Bottom Isolation Strip -->
+  <rect class="card" x="28" y="274" width="904" height="78" rx="10" />
+  <text x="44" y="298" class="box-title">Private Decoder Boundary &amp; Zero Runtime Data Files</text>
+  <text x="44" y="318" class="box-body">Public consumers link grib::grib and see only include/grib/*.hpp — never &lt;eccodes.h&gt;.</text>
+  <text x="44" y="336" class="box-body">Static libeccodes + libeccodes_memfs + libaec (OpenJPEG/PNG/CCSDS) ship inside the package with zero external definition directories.</text>
+</svg>
