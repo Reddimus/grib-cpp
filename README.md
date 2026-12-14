@@ -1,5 +1,7 @@
 # grib-cpp
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Reddimus)
+
 C++23 library for NOAA/ECMWF GRIB sidecars, HTTP byte ranges, and point
 extraction through pinned static ecCodes. Linux and macOS are supported.
 
