@@ -90,6 +90,11 @@ jobs:
       - name: Configure and build (vcpkg manifest mode)
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $baseline = (Get-Content vcpkg.json | ConvertFrom-Json).'builtin-baseline'
+          git -C "$env:VCPKG_INSTALLATION_ROOT" fetch --quiet --depth 1 origin $baseline
+          git -C "$env:VCPKG_INSTALLATION_ROOT" checkout --quiet --detach $baseline
+          & "$env:VCPKG_INSTALLATION_ROOT/bootstrap-vcpkg.bat" -disableMetrics
           cmake -S . -B build -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
@@ -112,13 +117,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang-18 clang-tidy-18 cmake ninja-build pkg-config python3 \
+            clang-18 clang-tidy-18 libc++-18-dev libc++abi-18-dev cmake ninja-build pkg-config python3 \
             libcurl4-openssl-dev libopenjp2-7-dev libpng-dev zlib1g-dev
 
       - name: Configure and prepare headers
         run: |
           cmake -S . -B build-tidy -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_FLAGS="-stdlib=libc++" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DGRIB_BUILD_TESTS=ON -DGRIB_BUILD_EXAMPLES=ON -DGRIB_ENABLE_LTO=OFF
           cmake --build build-tidy --target eccodes_ep -j$(nproc)
 
