@@ -2,6 +2,9 @@
 # Stages all FetchContent and ExternalProject source archives offline via
 # vcpkg_from_github so configure and build make zero network requests.
 
+vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
+set(VCPKG_BUILD_TYPE release)
+
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO Reddimus/grib-cpp
@@ -62,6 +65,7 @@ vcpkg_cmake_config_fixup(PACKAGE_NAME grib CONFIG_PATH lib/cmake/grib)
 
 file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/debug/include")
 file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/debug/share")
+file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/debug/lib/grib/vendor")
 
 vcpkg_install_copyright(
     FILE_LIST

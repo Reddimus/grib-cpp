@@ -16,6 +16,7 @@ add_executable(grib_bench
     grib_bench.cpp
     alloc_counter.cpp
 )
+set_target_properties(grib_bench PROPERTIES INTERPROCEDURAL_OPTIMIZATION FALSE)
 target_link_libraries(grib_bench PRIVATE grib::grib benchmark::benchmark_main)
 target_compile_features(grib_bench PRIVATE cxx_std_23)
 target_compile_definitions(grib_bench PRIVATE

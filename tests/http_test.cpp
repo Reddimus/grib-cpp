@@ -342,6 +342,14 @@ TEST(HttpRange, RejectsDuplicateContentRangeHeaders) {
 	EXPECT_FALSE(client.get_range("/file", 5, 3));
 }
 
+TEST(HttpRange, NonStatusHttpHeaderDoesNotResetAccumulatedHeaders) {
+	LoopbackServer server(http_response(
+		206, "abc",
+		"Content-Range: bytes 5-7/10\r\nHTTP/foo: bar\r\nContent-Range: bytes 5-7/10\r\n"));
+	grib::HttpClient client({.base_url = server.base_url()});
+	EXPECT_FALSE(client.get_range("/file", 5, 3));
+}
+
 TEST(FetchRecords, CoalescesNearbyEntriesIntoSingleHttpRange) {
 	// Payload bytes 10..29 (20 bytes): entry 0 at [10..15) = "AAAAA", gap [15..20) = ".....",
 	// entry 1 at [20..30) = "BBBBBBBBBB".

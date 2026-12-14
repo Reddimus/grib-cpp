@@ -178,7 +178,8 @@ TEST(GribHandle, RejectsMalformedSectionFramingAndBadCoords) {
 	EXPECT_FALSE(h->nearest(0.0, std::numeric_limits<double>::infinity()));
 	EXPECT_FALSE(h->get_string(std::string("short\0Name", 10)));
 
-	// Regressions: huge Ni (1.07e9) and bitsPerValue > 64 must fail safely without OOM or abort.
+	// Regressions: huge Ni (1.07e9), bitsPerValue > 64, and unknown-template leaks must fail
+	// safely.
 	for (const char* reg : {"13_oom_huge_ni_regression.grib2", "14_bpv_over_64_regression.grib2"}) {
 		SCOPED_TRACE(reg);
 		const std::string seed = read_corpus_seed(reg);
@@ -188,6 +189,11 @@ TEST(GribHandle, RejectsMalformedSectionFramingAndBadCoords) {
 			EXPECT_FALSE(reg_h->nearest(40.7128, -74.0060).has_value());
 			EXPECT_FALSE(reg_h->values().has_value());
 		}
+	}
+	{
+		const std::string seed = read_corpus_seed("15_unknown_template_leak_regression.grib2");
+		ASSERT_FALSE(seed.empty());
+		EXPECT_FALSE(grib::GribHandle::from_bytes(as_bytes(seed)).has_value());
 	}
 }
 

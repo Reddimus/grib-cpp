@@ -340,6 +340,9 @@ Result<double> GribHandle::nearest(double lat, double lon) const {
 	if (lon < 0.0) {
 		lon += 360.0;
 	}
+	if (lon >= 360.0) {
+		lon = 0.0;
+	}
 	int err = 0;
 	if (nearest_ == nullptr) {
 		codes_nearest* created = codes_grib_nearest_new(handle, &err);

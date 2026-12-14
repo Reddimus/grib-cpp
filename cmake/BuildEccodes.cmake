@@ -53,7 +53,11 @@ else()
     set(GRIB_OPENJP2_DEP "${OPENJP2_LIB}")
 endif()
 
-find_program(PYTHON3_FOR_MEMFS NAMES python3 python REQUIRED)
+if(DEFINED Python3_EXECUTABLE AND EXISTS "${Python3_EXECUTABLE}")
+    set(PYTHON3_FOR_MEMFS "${Python3_EXECUTABLE}")
+else()
+    find_program(PYTHON3_FOR_MEMFS NAMES python3 python REQUIRED)
+endif()
 
 # Common CMake args forwarded into child ExternalProjects so compilers, macOS SDKs,
 # and parent prefix paths (including vcpkg_installed) stay aligned.

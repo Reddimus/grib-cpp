@@ -316,8 +316,9 @@ Result<std::vector<CoalescedRange>> coalesce_ranges(std::span<const GribIndexEnt
 
 		const bool fits_u64 = (span_minus_1 < kMaxU64);
 		const std::uint64_t merged_length = fits_u64 ? (span_minus_1 + 1) : 0;
-		const bool within_cap =
-			options.max_range_bytes == 0 || (fits_u64 && merged_length <= options.max_range_bytes);
+		const bool contained = merged_last <= cur_last;
+		const bool within_cap = contained || options.max_range_bytes == 0 ||
+								(fits_u64 && merged_length <= options.max_range_bytes);
 
 		if (fits_u64 && gap <= options.max_gap_bytes && within_cap) {
 			cur.length = merged_length;

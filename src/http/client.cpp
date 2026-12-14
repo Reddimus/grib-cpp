@@ -18,6 +18,42 @@ bool is_ascii_alpha(char ch) noexcept {
 	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
 }
 
+bool is_ascii_digit(char ch) noexcept {
+	return ch >= '0' && ch <= '9';
+}
+
+bool is_http_status_line(std::string_view line) noexcept {
+	if (!line.starts_with("HTTP/")) {
+		return false;
+	}
+	std::size_t pos = 5;
+	if (pos >= line.size() || !is_ascii_digit(line[pos])) {
+		return false;
+	}
+	while (pos < line.size() && is_ascii_digit(line[pos])) {
+		++pos;
+	}
+	if (pos < line.size() && line[pos] == '.') {
+		++pos;
+		if (pos >= line.size() || !is_ascii_digit(line[pos])) {
+			return false;
+		}
+		while (pos < line.size() && is_ascii_digit(line[pos])) {
+			++pos;
+		}
+	}
+	if (pos + 4 > line.size() || line[pos] != ' ') {
+		return false;
+	}
+	++pos;
+	for (int i = 0; i < 3; ++i, ++pos) {
+		if (!is_ascii_digit(line[pos])) {
+			return false;
+		}
+	}
+	return pos == line.size() || line[pos] == ' ' || line[pos] == '\r' || line[pos] == '\n';
+}
+
 bool is_absolute_url(std::string_view value) {
 	const std::size_t end = value.find("://");
 	if (end == std::string_view::npos || end == 0 || !is_ascii_alpha(value.front())) {
@@ -53,7 +89,8 @@ struct ResponseSink {
 	HttpResponse response{};
 	std::size_t limit{0};
 	std::size_t header_bytes{0};
-	bool overflowed{false};
+	bool body_overflowed{false};
+	bool header_overflowed{false};
 };
 
 // Libcurl's C stack must never unwind through a C++ allocation failure.
@@ -77,7 +114,7 @@ std::size_t write_callback(char* data, std::size_t size, std::size_t count,
 	return curl_callback_bridge(
 		data, size, count, userdata, [](ResponseSink& sink, std::string_view chunk) {
 			if (sink.limit > 0 && chunk.size() > sink.limit - sink.response.body.size()) {
-				sink.overflowed = true;
+				sink.body_overflowed = true;
 				return false;
 			}
 			sink.response.body.append(chunk.data(), chunk.size());
@@ -89,12 +126,12 @@ std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 							void* userdata) noexcept {
 	return curl_callback_bridge(
 		data, size, count, userdata, [](ResponseSink& sink, std::string_view line) {
-			if (line.starts_with("HTTP/")) {
+			if (is_http_status_line(line)) {
 				sink.response.headers.clear();
 				sink.header_bytes = 0;
 			}
 			if (line.size() > kMaxHeaderBytes - sink.header_bytes) {
-				sink.overflowed = true;
+				sink.header_overflowed = true;
 				return false;
 			}
 			sink.header_bytes += line.size();
@@ -215,8 +252,11 @@ Result<HttpResponse> HttpClient::perform(std::string_view path, const char* rang
 	if (!headers) {
 		return std::unexpected(Error::network("Could not allocate HTTP headers"));
 	}
-	ResponseSink sink{
-		.response = {}, .limit = config.max_response_bytes, .header_bytes = 0, .overflowed = false};
+	ResponseSink sink{.response = {},
+					  .limit = config.max_response_bytes,
+					  .header_bytes = 0,
+					  .body_overflowed = false,
+					  .header_overflowed = false};
 	CURL* curl = impl_->curl;
 	curl_easy_reset(curl);
 	const long timeout = static_cast<long>(
@@ -245,7 +285,11 @@ Result<HttpResponse> HttpClient::perform(std::string_view path, const char* rang
 		return std::unexpected(Error::network("libcurl rejected a required option"));
 	}
 	const CURLcode result = curl_easy_perform(curl);
-	if (sink.overflowed) {
+	if (sink.header_overflowed) {
+		return std::unexpected(
+			Error::invalid_request("Response headers exceeded internal safety limit"));
+	}
+	if (sink.body_overflowed) {
 		return std::unexpected(
 			Error::invalid_request("Response exceeded HttpClientConfig::max_response_bytes"));
 	}

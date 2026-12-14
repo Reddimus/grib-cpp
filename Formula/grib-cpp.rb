@@ -10,7 +10,7 @@ class GribCpp < Formula
   license "MIT"
   head "https://github.com/Reddimus/grib-cpp.git", branch: "main"
 
-  depends_on "cmake" => :build
+  depends_on "cmake" => [:build, :test]
   depends_on "python@3.13" => :build
   depends_on "curl"
   depends_on "libpng"
@@ -77,7 +77,8 @@ class GribCpp < Formula
       int main() {
           const grib::Result<std::vector<grib::GribIndexEntry>> parsed =
               grib::parse_nomads_idx("1:0:d=2026121400:TMP:2 m above ground:anl:\\n");
-          return parsed && parsed->size() == 1 ? 0 : 1;
+          const grib::Result<grib::GribHandle> empty = grib::GribHandle::from_bytes({});
+          return parsed && parsed->size() == 1 && !empty.has_value() ? 0 : 1;
       }
     CPP
 

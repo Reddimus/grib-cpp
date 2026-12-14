@@ -96,18 +96,20 @@ struct CoalescedRange {
 [[nodiscard]] std::vector<GribIndexEntry> select(const std::vector<GribIndexEntry>& entries,
 												 const GribSelector& sel);
 
-/// Coalesce selected index entries into minimal non-overlapping HTTP byte ranges.
+/// Coalesce selected index entries into minimal ranges (non-overlapping for
+/// non-overlapping fixed-length entries).
 ///
 /// Sorts a copy of @p entries by ascending offset, rejects overflowing byte
 /// ranges, and merges adjacent or nearby fixed-length entries whenever the gap
-/// between them is at most @ref grib::CoalesceOptions::max_gap_bytes and the
-/// merged span fits within @ref grib::CoalesceOptions::max_range_bytes (when
-/// non-zero). Open-ended entries (`length == 0`) are kept as separate ranges
-/// so every merged range has a bounded size.
+/// between them is at most @ref grib::CoalesceOptions::max_gap_bytes and either
+/// @p next is contained in the current range or the merged span fits within
+/// @ref grib::CoalesceOptions::max_range_bytes (when non-zero). Open-ended
+/// entries (`length == 0`) are kept as separate ranges so every merged range
+/// has a bounded size.
 ///
 /// @param entries Selected index entries to coalesce.
 /// @param options Gap and maximum-span thresholds.
-/// @return Sorted non-overlapping coalesced ranges, or InvalidRequest on overflow.
+/// @return Sorted coalesced ranges, or InvalidRequest on overflow.
 [[nodiscard]] Result<std::vector<CoalescedRange>>
 coalesce_ranges(std::span<const GribIndexEntry> entries, CoalesceOptions options = {});
 
