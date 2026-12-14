@@ -5,8 +5,7 @@ class GribCpp < Formula
   desc "C++23 GRIB2 byte-range sidecar, HTTP range fetch, and static ecCodes SDK"
   homepage "https://github.com/Reddimus/grib-cpp"
   url "https://github.com/Reddimus/grib-cpp/archive/refs/tags/v0.3.0.tar.gz"
-  # Replace with the tagged v0.3.0 release archive SHA-256 after publishing the tag.
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "02032bbd90ef06a3f5f35f2a5dfa3755ef1ded4bf388d99b9583efab1f751420"
   license "MIT"
   head "https://github.com/Reddimus/grib-cpp.git", branch: "main"
 

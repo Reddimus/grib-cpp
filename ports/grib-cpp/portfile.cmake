@@ -9,8 +9,7 @@ vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO Reddimus/grib-cpp
     REF "v${VERSION}"
-    # Populate with the tagged release SHA-512 when publishing v0.3.0.
-    SHA512 0
+    SHA512 584f6a9779e66e0efdc346631323adfd6c96761196c1b15c78d599435051e034c80bd21019381dbe49b4449db648dac7582493ef911845493fa8e88b7048d68f
     HEAD_REF main
 )
 
