@@ -20,6 +20,9 @@ set_tests_properties(grib_handle_test PROPERTIES TIMEOUT 30)
 
 add_executable(grib_http_test http_test.cpp)
 target_link_libraries(grib_http_test PRIVATE gtest_main grib)
+if(WIN32)
+	target_link_libraries(grib_http_test PRIVATE ws2_32)
+endif()
 grib_apply_warnings(grib_http_test)
 add_test(NAME grib_http_test COMMAND grib_http_test)
 
