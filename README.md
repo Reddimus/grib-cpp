@@ -110,7 +110,7 @@ LLVM Clang libFuzzer targets with `-DGRIB_BUILD_FUZZERS=ON`. See
 include(FetchContent)
 FetchContent_Declare(grib_cpp
     GIT_REPOSITORY https://github.com/Reddimus/grib-cpp.git
-    GIT_TAG v0.3.0)
+    GIT_TAG v0.3.1)
 FetchContent_MakeAvailable(grib_cpp)
 target_link_libraries(your_target PRIVATE grib::grib)
 ```
@@ -167,11 +167,13 @@ examples against yesterday's 00z cycle.
   (failing if a server ignores `Range`), a single matching `Content-Range`
   header, exact body length, and bounded header/body limits (64 MiB default;
   set `max_response_bytes = 0` for larger full-file downloads).
-- **Hardened GRIB2 framing & bitmaps:** GRIB2 Section 1–7 framing and grid
-  size bounds are validated before decoding. Truncated messages return
-  `ErrorCode::DecodeError` rather than clean EOF. Bitmap-masked values become
-  quiet `NaN` in `GribHandle::values()`, and `GribHandle::nearest()` returns
-  `ErrorCode::DecodeError` when the nearest cell is masked or non-finite.
+- **Hardened GRIB2 framing & missing values:** GRIB2 Section 1–7 framing and
+  grid size bounds are validated before decoding. Truncated messages return
+  `ErrorCode::DecodeError` rather than clean EOF. Bitmap-masked cells and
+  complex-packing embedded missing values (`missingValueManagementUsed != 0`)
+  become quiet `NaN` in `GribHandle::values()`, and `GribHandle::nearest()`
+  returns `ErrorCode::DecodeError` when the nearest cell is masked, missing,
+  or non-finite.
 - **Thread safety:** `GribHandle` construction serializes first-time ecCodes
   initialization and enables ecCodes POSIX locks on Unix; independent handles
   decode concurrently across threads. `HttpClient` requires external

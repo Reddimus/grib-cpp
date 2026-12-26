@@ -63,9 +63,10 @@ public:
 
 	/// Decode the full grid value array (`"values"`).
 	///
-	/// When the GRIB message carries a bitmap (`bitmapPresent != 0`), masked grid
-	/// cells equal to the message's `missingValue` sentinel are normalized to
-	/// quiet `NaN` so callers never mistake sentinel placeholders for physical values.
+	/// When the GRIB message carries a bitmap (`bitmapPresent != 0`) or complex-packing
+	/// embedded missing values (`missingValueManagementUsed != 0`), masked grid cells
+	/// equal to the message's `missingValue` sentinel are normalized to quiet `NaN` so
+	/// callers never mistake sentinel placeholders for physical values.
 	///
 	/// @return Decoded grid values or DecodeError.
 	[[nodiscard]] Result<std::vector<double>> values() const;
@@ -73,7 +74,7 @@ public:
 	/// Extract the value at the grid point nearest to (@p lat, @p lon).
 	///
 	/// Normalizes longitudes modulo 360 degrees into `[0, 360)`. Fails with
-	/// DecodeError when the nearest grid point is masked by a bitmap or non-finite.
+	/// DecodeError when the nearest grid point is masked/missing or non-finite.
 	///
 	/// @param lat Latitude in degrees within `[-90, 90]`.
 	/// @param lon Longitude in degrees (finite; wrapped into `[0, 360)`).

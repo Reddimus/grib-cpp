@@ -1,7 +1,7 @@
 # Doxygen configuration for grib-cpp API documentation.
 
 PROJECT_NAME           = "grib-cpp"
-PROJECT_NUMBER         = 0.3.0
+PROJECT_NUMBER         = 0.3.1
 PROJECT_BRIEF          = "C++23 GRIB2 byte-range sidecar, HTTP range fetch, and static ecCodes SDK"
 
 OUTPUT_DIRECTORY       = docs

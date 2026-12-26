@@ -26,7 +26,9 @@ git clone https://github.com/Reddimus/grib-cpp.git
 cd grib-cpp
 
 # Ubuntu 24.04 dependencies (python3 is build-only for ecCodes MEMFS).
-sudo apt install -y build-essential cmake ninja-build clang-format-18 \
+# Note: Ubuntu 24.04's stock apt `cmake` is 3.28.3; install CMake 3.31+
+# (e.g. from the Kitware APT repository or official release tarball).
+sudo apt install -y build-essential ninja-build clang-format-18 \
     clang-tidy-18 python3 doxygen libcurl4-openssl-dev \
     libopenjp2-7-dev libpng-dev zlib1g-dev
 

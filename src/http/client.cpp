@@ -6,6 +6,7 @@
 #include <curl/curl.h>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -13,6 +14,7 @@ namespace grib {
 namespace {
 
 constexpr std::size_t kMaxHeaderBytes = 256U * 1024U;
+constexpr std::size_t kMaxRedirectBodyBytes = 1U * 1024U * 1024U;
 
 bool is_ascii_alpha(char ch) noexcept {
 	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
@@ -22,13 +24,13 @@ bool is_ascii_digit(char ch) noexcept {
 	return ch >= '0' && ch <= '9';
 }
 
-bool is_http_status_line(std::string_view line) noexcept {
+std::optional<int> parse_http_status_line(std::string_view line) noexcept {
 	if (!line.starts_with("HTTP/")) {
-		return false;
+		return std::nullopt;
 	}
 	std::size_t pos = 5;
 	if (pos >= line.size() || !is_ascii_digit(line[pos])) {
-		return false;
+		return std::nullopt;
 	}
 	while (pos < line.size() && is_ascii_digit(line[pos])) {
 		++pos;
@@ -36,22 +38,31 @@ bool is_http_status_line(std::string_view line) noexcept {
 	if (pos < line.size() && line[pos] == '.') {
 		++pos;
 		if (pos >= line.size() || !is_ascii_digit(line[pos])) {
-			return false;
+			return std::nullopt;
 		}
 		while (pos < line.size() && is_ascii_digit(line[pos])) {
 			++pos;
 		}
 	}
 	if (pos + 4 > line.size() || line[pos] != ' ') {
-		return false;
+		return std::nullopt;
 	}
 	++pos;
+	const std::size_t code_pos = pos;
 	for (int i = 0; i < 3; ++i, ++pos) {
 		if (!is_ascii_digit(line[pos])) {
-			return false;
+			return std::nullopt;
 		}
 	}
-	return pos == line.size() || line[pos] == ' ' || line[pos] == '\r' || line[pos] == '\n';
+	if (pos != line.size() && line[pos] != ' ' && line[pos] != '\r' && line[pos] != '\n') {
+		return std::nullopt;
+	}
+	return (line[code_pos] - '0') * 100 + (line[code_pos + 1] - '0') * 10 +
+		   (line[code_pos + 2] - '0');
+}
+
+bool is_redirect_status(int status) noexcept {
+	return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
 }
 
 bool is_absolute_url(std::string_view value) {
@@ -85,10 +96,36 @@ std::shared_ptr<const CurlRuntime> runtime() {
 	return value;
 }
 
+bool iequals_ascii(std::string_view a, std::string_view b) noexcept {
+	if (a.size() != b.size()) {
+		return false;
+	}
+	for (std::size_t i = 0; i < a.size(); ++i) {
+		const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] + ('a' - 'A')) : a[i];
+		const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] + ('a' - 'A')) : b[i];
+		if (ca != cb) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool has_http_scheme(std::string_view url) noexcept {
+	return (url.size() >= 7 && iequals_ascii(url.substr(0, 7), "http://")) ||
+		   (url.size() >= 8 && iequals_ascii(url.substr(0, 8), "https://"));
+}
+
+bool is_https_url(std::string_view url) noexcept {
+	return url.size() >= 8 && iequals_ascii(url.substr(0, 8), "https://");
+}
+
 struct ResponseSink {
 	HttpResponse response{};
 	std::size_t limit{0};
 	std::size_t header_bytes{0};
+	std::size_t redirect_body_bytes{0};
+	int current_status{0};
+	bool redirecting{false};
 	bool body_overflowed{false};
 	bool header_overflowed{false};
 };
@@ -113,6 +150,17 @@ std::size_t write_callback(char* data, std::size_t size, std::size_t count,
 						   void* userdata) noexcept {
 	return curl_callback_bridge(
 		data, size, count, userdata, [](ResponseSink& sink, std::string_view chunk) {
+			if (sink.redirecting) {
+				if (sink.limit > 0) {
+					const std::size_t cap = std::max(sink.limit, kMaxRedirectBodyBytes);
+					if (chunk.size() > cap - sink.redirect_body_bytes) {
+						sink.body_overflowed = true;
+						return false;
+					}
+					sink.redirect_body_bytes += chunk.size();
+				}
+				return true;
+			}
 			if (sink.limit > 0 && chunk.size() > sink.limit - sink.response.body.size()) {
 				sink.body_overflowed = true;
 				return false;
@@ -126,9 +174,18 @@ std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 							void* userdata) noexcept {
 	return curl_callback_bridge(
 		data, size, count, userdata, [](ResponseSink& sink, std::string_view line) {
-			if (is_http_status_line(line)) {
+			if (const std::optional<int> status = parse_http_status_line(line)) {
+				if (line.size() > kMaxHeaderBytes) {
+					sink.header_overflowed = true;
+					return false;
+				}
 				sink.response.headers.clear();
-				sink.header_bytes = 0;
+				sink.response.body.clear();
+				sink.header_bytes = line.size();
+				sink.redirect_body_bytes = 0;
+				sink.current_status = *status;
+				sink.redirecting = false;
+				return true;
 			}
 			if (line.size() > kMaxHeaderBytes - sink.header_bytes) {
 				sink.header_overflowed = true;
@@ -137,13 +194,18 @@ std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 			sink.header_bytes += line.size();
 			const std::size_t colon = line.find(':');
 			if (colon != std::string_view::npos) {
+				const std::string_view name = line.substr(0, colon);
 				const std::string_view raw = line.substr(colon + 1);
 				const std::size_t start = raw.find_first_not_of(" \t\r\n");
 				const std::size_t end = raw.find_last_not_of(" \t\r\n");
 				const std::string_view value = start == std::string_view::npos
 												   ? std::string_view{}
 												   : raw.substr(start, end - start + 1);
-				sink.response.headers.emplace_back(line.substr(0, colon), value);
+				if (is_redirect_status(sink.current_status) && iequals_ascii(name, "location") &&
+					!value.empty()) {
+					sink.redirecting = true;
+				}
+				sink.response.headers.emplace_back(name, value);
 			}
 			return true;
 		});
@@ -151,20 +213,6 @@ std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 
 bool invalid_header(std::string_view value) {
 	return value.find_first_of(std::string_view{"\r\n\0", 3}) != std::string_view::npos;
-}
-
-bool iequals_ascii(std::string_view a, std::string_view b) noexcept {
-	if (a.size() != b.size()) {
-		return false;
-	}
-	for (std::size_t i = 0; i < a.size(); ++i) {
-		const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] + ('a' - 'A')) : a[i];
-		const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] + ('a' - 'A')) : b[i];
-		if (ca != cb) {
-			return false;
-		}
-	}
-	return true;
 }
 
 bool validate_content_range(const HttpResponse& response, std::uint64_t offset,
@@ -242,8 +290,8 @@ Result<HttpResponse> HttpClient::perform(std::string_view path, const char* rang
 	const HttpClientConfig& config = impl_->config;
 	const std::string url =
 		is_absolute_url(path) ? std::string(path) : config.base_url + std::string(path);
-	if (url.empty() || url.find('\0') != std::string::npos || invalid_header(config.user_agent) ||
-		config.timeout < std::chrono::seconds::zero()) {
+	if (url.empty() || url.find('\0') != std::string::npos || !has_http_scheme(url) ||
+		invalid_header(config.user_agent) || config.timeout < std::chrono::seconds::zero()) {
 		return std::unexpected(Error::invalid_request("Invalid URL, header, or timeout"));
 	}
 	using Headers = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>;
@@ -255,6 +303,9 @@ Result<HttpResponse> HttpClient::perform(std::string_view path, const char* rang
 	ResponseSink sink{.response = {},
 					  .limit = config.max_response_bytes,
 					  .header_bytes = 0,
+					  .redirect_body_bytes = 0,
+					  .current_status = 0,
+					  .redirecting = false,
 					  .body_overflowed = false,
 					  .header_overflowed = false};
 	CURL* curl = impl_->curl;
@@ -263,10 +314,11 @@ Result<HttpResponse> HttpClient::perform(std::string_view path, const char* rang
 		std::min(config.timeout.count(),
 				 static_cast<std::chrono::seconds::rep>(std::numeric_limits<long>::max())));
 	const long verify = config.verify_ssl ? 1L : 0L;
+	const char* const redir_protocols = is_https_url(url) ? "https" : "http,https";
 	const bool configured =
 		curl_easy_setopt(curl, CURLOPT_URL, url.c_str()) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https") == CURLE_OK &&
-		curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https") == CURLE_OK &&
+		curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, redir_protocols) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &write_callback) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, &header_callback) == CURLE_OK &&

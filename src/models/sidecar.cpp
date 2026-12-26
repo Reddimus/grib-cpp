@@ -65,32 +65,35 @@ bool to_u64(std::string_view s, std::uint64_t& out) {
 	return r.ec == std::errc{} && r.ptr == s.data() + s.size();
 }
 
-// GEFS/SREF .idx records carry an ensemble tag in the trailing fields, e.g.
-// "ENS=+12" (perturbed member 12), "ENS=low-res ctl" / "ENS=hi-res ctl"
-// (control == member 0). Absent => -1 (deterministic / n/a).
-int parse_nomads_member(std::string_view rest) {
-	const std::size_t p = rest.find("ENS=");
-	if (p == std::string_view::npos) {
+int parse_non_negative_member(std::string_view digits) noexcept {
+	if (digits.empty() || digits.front() < '0' || digits.front() > '9') {
 		return -1;
 	}
-	const std::string_view tok = rest.substr(p + 4);
-	if (tok.starts_with("low-res ctl") || tok.starts_with("hi-res ctl") || tok.starts_with("ctl")) {
-		return 0;
+	std::uint32_t n = 0;
+	const std::from_chars_result result =
+		std::from_chars(digits.data(), digits.data() + digits.size(), n);
+	return (result.ec == std::errc{} && result.ptr == digits.data() + digits.size() &&
+			n <= static_cast<std::uint32_t>(std::numeric_limits<int>::max()))
+			   ? static_cast<int>(n)
+			   : -1;
+}
+
+// GEFS/SREF .idx records carry an ensemble tag as a trailing colon-delimited
+// field, e.g. "ENS=+12" (perturbed member 12), "ENS=low-res ctl" / "ENS=hi-res ctl"
+// (control == member 0). Absent or malformed => -1 (deterministic / n/a).
+int parse_nomads_member(std::span<const std::string_view> trailing_fields) {
+	for (const std::string_view field : trailing_fields) {
+		if (!field.starts_with("ENS=")) {
+			continue;
+		}
+		const std::string_view tok = field.substr(4);
+		if (tok == "low-res ctl" || tok == "hi-res ctl" || tok == "ctl") {
+			return 0;
+		}
+		const std::string_view digits = (!tok.empty() && tok.front() == '+') ? tok.substr(1) : tok;
+		return parse_non_negative_member(digits);
 	}
-	std::size_t i = 0;
-	if (i < tok.size() && (tok[i] == '+' || tok[i] == '-')) {
-		++i;
-	}
-	std::size_t j = i;
-	while (j < tok.size() && tok[j] >= '0' && tok[j] <= '9') {
-		++j;
-	}
-	if (j == i) {
-		return -1;
-	}
-	int n = 0;
-	const std::from_chars_result result = std::from_chars(tok.data() + i, tok.data() + j, n);
-	return result.ec == std::errc{} && !tok.starts_with('-') ? n : -1;
+	return -1;
 }
 
 std::string generic_to_string(const glz::generic_u64& value) {
@@ -123,8 +126,8 @@ bool exact_u64(const glz::generic_u64& value, std::uint64_t& out) {
 		return true;
 	}
 	if (const double* number = value.get_if<double>();
-		number && std::isfinite(*number) && *number >= 0 && *number < 9007199254740992.0 &&
-		std::trunc(*number) == *number) {
+		number && std::isfinite(*number) && !std::signbit(*number) && *number >= 0 &&
+		*number < 9007199254740992.0 && std::trunc(*number) == *number) {
 		out = static_cast<std::uint64_t>(*number);
 		return true;
 	}
@@ -162,12 +165,7 @@ Result<std::vector<GribIndexEntry>> parse_nomads_idx(std::string_view text) {
 			e.param = std::string(f[3]);
 			e.level = std::string(f[4]);
 			e.step = std::string(f[5]);
-			std::string trailing;
-			for (std::size_t i = 6; i < f.size(); ++i) {
-				trailing += std::string(f[i]);
-				trailing += ':';
-			}
-			e.member = parse_nomads_member(trailing);
+			e.member = parse_nomads_member(std::span<const std::string_view>(f).subspan(6));
 			return e;
 		});
 	if (!parsed) {
@@ -206,7 +204,7 @@ Result<std::vector<GribIndexEntry>> parse_ecmwf_index(std::string_view text) {
 				Error::parse("ecmwf .index: missing _offset/_length in: " + std::string(line)));
 		}
 		if (!exact_u64(it_off->second, e.offset) || !exact_u64(it_len->second, e.length) ||
-			!validate_byte_range(e.offset, e.length)) {
+			e.length == 0 || !validate_byte_range(e.offset, e.length)) {
 			return std::unexpected(Error::parse("ecmwf .index: invalid byte range"));
 		}
 
@@ -233,15 +231,7 @@ Result<std::vector<GribIndexEntry>> parse_ecmwf_index(std::string_view text) {
 			e.member = 0;
 		} else if (it_num != obj.end()) {
 			const std::string n = generic_to_string(it_num->second);
-			int parsed = -1;
-			if (!n.empty()) {
-				const std::from_chars_result result =
-					std::from_chars(n.data(), n.data() + n.size(), parsed);
-				if (result.ec != std::errc{} || result.ptr != n.data() + n.size() || parsed < 0) {
-					parsed = -1;
-				}
-			}
-			e.member = parsed;
+			e.member = parse_non_negative_member(n);
 		}
 		return e;
 	});
@@ -334,7 +324,8 @@ Result<std::vector<CoalescedRange>> coalesce_ranges(std::span<const GribIndexEnt
 Result<std::span<const std::byte>> slice_entry(const CoalescedRange& range,
 											   const GribIndexEntry& entry,
 											   std::span<const std::byte> buffer) {
-	if (!validate_byte_range(entry.offset, entry.length) || entry.offset < range.offset) {
+	if (!validate_byte_range(range.offset, range.length) ||
+		!validate_byte_range(entry.offset, entry.length) || entry.offset < range.offset) {
 		return std::unexpected(Error::invalid_request("Index entry precedes coalesced range"));
 	}
 	const std::uint64_t rel = entry.offset - range.offset;
@@ -348,6 +339,9 @@ Result<std::span<const std::byte>> slice_entry(const CoalescedRange& range,
 				Error::invalid_request("Open-ended entry cannot be sliced from a bounded range"));
 		}
 		return buffer.subspan(static_cast<std::size_t>(rel));
+	}
+	if (range.length != 0 && (rel > range.length || entry.length > range.length - rel)) {
+		return std::unexpected(Error::invalid_request("Index entry exceeds coalesced range"));
 	}
 	if (entry.length > buf_size - rel) {
 		return std::unexpected(Error::invalid_request("Index entry length exceeds fetched buffer"));

@@ -277,6 +277,7 @@ TEST(HttpClient, RejectsMovedFromClientsAndNonHttpProtocols) {
 	EXPECT_FALSE(first.get("/weather"));
 	EXPECT_TRUE(first.config().base_url.empty());
 	EXPECT_FALSE(second.get("file:///etc/hosts"));
+	EXPECT_FALSE(second.get("https:/example.invalid/a"));
 	EXPECT_FALSE(second.get(std::string("http://example.com/\0ignored", 27)));
 }
 
@@ -375,5 +376,41 @@ TEST(FetchRecords, CoalescesNearbyEntriesIntoSingleHttpRange) {
 	EXPECT_EQ((*records)[0].bytes, "AAAAA");
 	EXPECT_EQ((*records)[1].entry.param, "B");
 	EXPECT_EQ((*records)[1].bytes, "BBBBBBBBBB");
+}
+
+TEST(HttpClient, RedirectDiscardsIntermediateBodyAndHonorsSmallLimit) {
+	LoopbackServer target(http_response(200, "real"));
+	LoopbackServer redirector(http_response(
+		302, "<html><head><title>302 Found</title></head><body>Redirecting to target</body></html>",
+		"Location: " + target.base_url() + "/final\r\n"));
+	grib::HttpClient client({.base_url = redirector.base_url(), .max_response_bytes = 8});
+	const grib::Result<grib::HttpResponse> result = client.get("/start");
+	ASSERT_TRUE(result.has_value()) << result.error().message;
+	EXPECT_EQ(result->status_code, 200);
+	EXPECT_EQ(result->body, "real");
+}
+
+TEST(HttpRange, RedirectWithBodyPreservesValidContentRange) {
+	LoopbackServer target(http_response(206, "abc", "Content-Range: bytes 5-7/10\r\n"));
+	LoopbackServer redirector(http_response(302, "<html>Moved temporarily</html>",
+											"Location: " + target.base_url() + "/model.grib2\r\n"));
+	grib::HttpClient client({.base_url = redirector.base_url()});
+	const grib::Result<grib::HttpResponse> response = client.get_range("/model.grib2", 5, 3);
+	ASSERT_TRUE(response.has_value()) << response.error().message;
+	EXPECT_EQ(response->status_code, 206);
+	EXPECT_EQ(response->body, "abc");
+	EXPECT_EQ(target.last().headers.at("range"), "bytes=5-7");
+}
+
+TEST(HttpClient, StatusReasonColonDoesNotCreateFakeHeader) {
+	LoopbackServer server("HTTP/1.1 200 OK: ready\r\nContent-Length: 2\r\nConnection: close\r\n"
+						  "X-Real: ok\r\n\r\nhi");
+	grib::HttpClient client({.base_url = server.base_url()});
+	const grib::Result<grib::HttpResponse> result = client.get("/status");
+	ASSERT_TRUE(result.has_value()) << result.error().message;
+	EXPECT_EQ(result->body, "hi");
+	for (const auto& [name, value] : result->headers) {
+		EXPECT_FALSE(name.starts_with("HTTP/")) << "unexpected header: " << name << ": " << value;
+	}
 }
 } // namespace
