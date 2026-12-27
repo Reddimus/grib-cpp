@@ -31,7 +31,7 @@ debug:
 
 # Run tests
 test: build
-	@cd $(BUILD_DIR) && ctest --output-on-failure --no-tests=error --parallel "$(NPROC)"
+	@cd $(BUILD_DIR) && ctest --output-on-failure --no-tests=error --parallel "$(or $(CTEST_PARALLEL_LEVEL),$(NPROC))"
 
 # Run linting (clang-format check + cpp_auto_audit)
 lint:
