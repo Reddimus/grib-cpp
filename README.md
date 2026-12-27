@@ -113,7 +113,7 @@ LLVM Clang libFuzzer targets with `-DGRIB_BUILD_FUZZERS=ON`. See
 include(FetchContent)
 FetchContent_Declare(grib_cpp
     GIT_REPOSITORY https://github.com/Reddimus/grib-cpp.git
-    GIT_TAG v0.3.0)
+    GIT_TAG v0.3.1)
 FetchContent_MakeAvailable(grib_cpp)
 target_link_libraries(your_target PRIVATE grib::grib)
 ```
