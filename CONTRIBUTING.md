@@ -48,10 +48,13 @@ Run these commands from the repository root. Each platform needs its own build d
 
 ### Windows 11 or later (x64)
 
-Install Visual Studio 2022 17.8+ with **Desktop development with C++**, Git, Python 3,
+Install Visual Studio 2022 17.8+ with **Desktop development with C++**, Git for Windows, Python 3,
 Ninja and CMake 3.31+. In an x64 Developer PowerShell, set `VCPKG_ROOT` to a
 [bootstrapped vcpkg checkout](https://learn.microsoft.com/vcpkg/get_started/get-started).
 CMake installs dependencies from `vcpkg.json` on the first configure.
+Choose a short checkout path without spaces, such as `C:\src\grib-cpp`.
+ecBuild uses Git Bash to process Windows paths. For a portable Git install,
+pass `"-DGRIB_BASH_EXECUTABLE=D:/PortableGit/bin/bash.exe"` to CMake.
 
 ```powershell
 cmake -S . -B build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release `

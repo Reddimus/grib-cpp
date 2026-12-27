@@ -10,6 +10,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Use Git Bash for the native Windows ecCodes build when WSL also supplies
+  a `bash.exe` launcher.
 - Limited discarded HTTP redirect bodies to 1 MiB total per request, separate
   from `max_response_bytes`, so small `get_range()` calls accept valid redirects.
   Status lines containing colons no longer create synthetic headers.

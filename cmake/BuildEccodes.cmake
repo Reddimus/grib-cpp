@@ -166,6 +166,21 @@ string(REPLACE ";" "|" _eccodes_prefix_path_str "${_eccodes_prefix_paths}")
 set(_eccodes_extra_args)
 if(NOT WIN32)
     list(APPEND _eccodes_extra_args -DENABLE_ECCODES_THREADS=ON)
+elseif(CMAKE_HOST_WIN32)
+    # ecBuild runs a Windows-path script. The bash.exe in System32 starts WSL
+    # and cannot open that path. Use the shell shipped with Git for Windows.
+    find_package(Git QUIET)
+    get_filename_component(_grib_git_dir "${GIT_EXECUTABLE}" DIRECTORY)
+    find_program(GRIB_BASH_EXECUTABLE NAMES bash
+        HINTS "${_grib_git_dir}/../bin" "${_grib_git_dir}/../../bin"
+              "$ENV{ProgramFiles}/Git/bin" "$ENV{LOCALAPPDATA}/Programs/Git/bin"
+        NO_DEFAULT_PATH
+        DOC "Git for Windows bash.exe used by ecBuild"
+    )
+    if(NOT GRIB_BASH_EXECUTABLE)
+        message(FATAL_ERROR "Install Git for Windows or set GRIB_BASH_EXECUTABLE to its bin/bash.exe")
+    endif()
+    list(APPEND _eccodes_extra_args "-DBASH_EXE:FILEPATH=${GRIB_BASH_EXECUTABLE}")
 endif()
 
 ExternalProject_Add(eccodes_ep
