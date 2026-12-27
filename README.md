@@ -78,7 +78,7 @@ parameter vocabularies:
 | Linux `x86_64` | GCC 13+ / Clang 18+ | Primary (CI verified) | Full tests, consumers, ASan/UBSan, TSan, `clang-tidy`, Clang 19 libFuzzer replay, benchmarks |
 | Linux `arm64` | GCC 13+ / Clang 18+ | Primary (CI verified) | Native `ubuntu-24.04-arm` build and test suite |
 | macOS `arm64` / `x86_64` | AppleClang / Homebrew LLVM | Primary (CI verified) | Full tests, relocated consumers, Homebrew formula (`Formula/grib-cpp.rb`) |
-| Windows 11+ `x64` | MSVC + vcpkg manifest | CI verified | Build with Ninja and the root `vcpkg.json` manifest |
+| Windows 11+ `x64` | MSVC 19.44+ with vcpkg | CI verified | Build with Ninja and the root `vcpkg.json` manifest |
 | Ubuntu on WSL 2 `x86_64` | GCC + Ninja | Tested on Ubuntu 26.04 | Build in the Linux filesystem with the Ubuntu dependencies below |
 
 ## Build and test
