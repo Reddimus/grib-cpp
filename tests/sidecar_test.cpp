@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using grib::GribIndexEntry;
@@ -40,11 +41,35 @@ TEST(NomadsIdx, ParsesOffsetsLengthsAndFields) {
 
 TEST(NomadsIdx, ParsesEnsembleMember) {
 	const std::string idx = "1:0:d=2026051700:TMP:2 m above ground:6 hour fcst:ENS=low-res ctl:\n"
-							"2:500:d=2026051700:TMP:2 m above ground:6 hour fcst:ENS=+5:\n";
+							"2:500:d=2026051700:TMP:2 m above ground:6 hour fcst:ENS=+5:\n"
+							"3:900:d=2026051700:TMP:2 m above ground:6 hour fcst:NONENS=+5:\n"
+							"4:1200:d=2026051700:TMP:2 m above ground:6 hour fcst:ENS=+12junk:\n"
+							"5:1500:d=2026051700:TMP:2 m above ground:6 hour fcst:ENS=+-0:\n"
+							"6:1800:d=2026051700:TMP:2 m above ground:6 hour fcst:ENS=-0:\n";
 	grib::Result<std::vector<GribIndexEntry>> r = grib::parse_nomads_idx(idx);
 	ASSERT_TRUE(r.has_value()) << r.error().message;
-	EXPECT_EQ((*r)[0].member, 0); // control
-	EXPECT_EQ((*r)[1].member, 5); // perturbed +5
+	ASSERT_EQ(r->size(), 6U);
+	EXPECT_EQ((*r)[0].member, 0);  // control
+	EXPECT_EQ((*r)[1].member, 5);  // perturbed +5
+	EXPECT_EQ((*r)[2].member, -1); // unanchored substring must not match
+	EXPECT_EQ((*r)[3].member, -1); // trailing garbage must not match
+	EXPECT_EQ((*r)[4].member, -1); // double sign (+-0) must not alias control 0
+	EXPECT_EQ((*r)[5].member, -1); // negative zero (-0) must not alias control 0
+}
+
+TEST(NomadsIdx, RecognizesOnlyCompleteWgrib2MemberFields) {
+	const std::vector<std::pair<std::string, int>> cases{
+		{"P-ENS=7", 7},	  {"MM-ENS=7", 7},	 {"NP-ENS=7", 7},  {"IC-ENS=7", 7},
+		{"MP-ENS=7", 7},  {"ICMP-ENS=7", 7}, {"XP-ENS=7", -1}, {"P-ENS=7junk", -1},
+		{"P-ENS=+7", -1}, {"P-ENS=ctl", -1}};
+	for (const auto& [tag, expected] : cases) {
+		SCOPED_TRACE(tag);
+		const grib::Result<std::vector<GribIndexEntry>> parsed =
+			grib::parse_nomads_idx("1:0:d=2026051700:TMP:surface:anl:extra:" + tag + ":");
+		ASSERT_TRUE(parsed);
+		ASSERT_EQ(parsed->size(), 1U);
+		EXPECT_EQ(parsed->front().member, expected);
+	}
 }
 
 TEST(NomadsIdx, RejectsBadOffset) {
@@ -76,6 +101,13 @@ TEST(EcmwfIndex, ParsesJsonLines) {
 
 	EXPECT_EQ(e[1].member, 0);	// cf == control
 	EXPECT_EQ(e[2].member, 12); // pf number 12
+
+	const grib::Result<std::vector<GribIndexEntry>> neg_zero =
+		grib::parse_ecmwf_index(R"({"type":"pf","number":"-0","_offset":100,"_length":50})"
+								"\n");
+	ASSERT_TRUE(neg_zero.has_value()) << neg_zero.error().message;
+	ASSERT_EQ(neg_zero->size(), 1U);
+	EXPECT_EQ((*neg_zero)[0].member, -1);
 }
 
 TEST(EcmwfIndex, RejectsBadJson) {
@@ -122,6 +154,8 @@ TEST(SidecarRegression, RejectsPartialNumbersAndTrailingJson) {
 	EXPECT_FALSE(grib::parse_nomads_idx("1:12junk:d=20261025:TMP:2 m above ground:anl:"));
 	EXPECT_FALSE(grib::parse_ecmwf_index(R"({"_offset":0,"_length":1} garbage)"));
 	EXPECT_FALSE(grib::parse_ecmwf_index(R"({"_offset":0.5,"_length":1})"));
+	EXPECT_FALSE(grib::parse_ecmwf_index(R"({"_offset":100,"_length":0})"));
+	EXPECT_FALSE(grib::parse_ecmwf_index(R"({"_offset":-0.0,"_length":10})"));
 }
 
 TEST(SidecarRegression, PreservesFullWidthOffsetsAndRejectsAmbiguousFloats) {
@@ -232,4 +266,16 @@ TEST(Coalesce, MergesAdjacentAndNearbyRecordsAndSlicesCleanly) {
 	EXPECT_EQ(second->size(), 30U);
 	EXPECT_EQ(static_cast<char>((*first)[0]), 'A');
 	EXPECT_EQ(static_cast<char>((*second)[0]), 'B');
+
+	// Bounded range containment must hold even when the caller passes a larger buffer.
+	GribIndexEntry outside;
+	outside.offset = 180;
+	outside.length = 30; // extends to byte 209, past range [100, 199]
+	const std::string oversized(200, 'Z');
+	const std::span<const std::byte> big_buf(reinterpret_cast<const std::byte*>(oversized.data()),
+											 oversized.size());
+	const grib::Result<std::span<const std::byte>> rejected =
+		grib::slice_entry((*plan)[0], outside, big_buf);
+	ASSERT_FALSE(rejected.has_value());
+	EXPECT_EQ(rejected.error().code, grib::ErrorCode::InvalidRequest);
 }

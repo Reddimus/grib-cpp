@@ -26,7 +26,7 @@ jobs:
         # Pin the source-of-truth: the tag X.Y.Z must equal the
         # `project(grib-cpp VERSION X.Y.Z ...)` field in CMakeLists.txt.
         # Without this guard the two drift silently and corrupt
-        # `find_package(grib-cpp VERSION X.Y.Z)` consumer queries.
+        # `find_package(grib X.Y.Z)` consumer queries.
         run: |
           tag="${GITHUB_REF#refs/tags/}"
           version="${tag#v}"

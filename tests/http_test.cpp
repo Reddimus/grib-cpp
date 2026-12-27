@@ -277,6 +277,7 @@ TEST(HttpClient, RejectsMovedFromClientsAndNonHttpProtocols) {
 	EXPECT_FALSE(first.get("/weather"));
 	EXPECT_TRUE(first.config().base_url.empty());
 	EXPECT_FALSE(second.get("file:///etc/hosts"));
+	EXPECT_FALSE(second.get("https:/example.invalid/a"));
 	EXPECT_FALSE(second.get(std::string("http://example.com/\0ignored", 27)));
 }
 
@@ -375,5 +376,73 @@ TEST(FetchRecords, CoalescesNearbyEntriesIntoSingleHttpRange) {
 	EXPECT_EQ((*records)[0].bytes, "AAAAA");
 	EXPECT_EQ((*records)[1].entry.param, "B");
 	EXPECT_EQ((*records)[1].bytes, "BBBBBBBBBB");
+}
+
+TEST(HttpClient, RedirectDiscardsIntermediateBodyAndHonorsSmallLimit) {
+	LoopbackServer target(http_response(200, "real"));
+	LoopbackServer redirector(http_response(
+		302, "<html><head><title>302 Found</title></head><body>Redirecting to target</body></html>",
+		"Location: " + target.base_url() + "/final\r\n"));
+	grib::HttpClient client({.base_url = redirector.base_url(), .max_response_bytes = 8});
+	const grib::Result<grib::HttpResponse> result = client.get("/start");
+	ASSERT_TRUE(result.has_value()) << result.error().message;
+	EXPECT_EQ(result->status_code, 200);
+	EXPECT_EQ(result->body, "real");
+}
+
+TEST(HttpRange, RedirectWithBodyPreservesValidContentRange) {
+	LoopbackServer target(http_response(206, "abc", "Content-Range: bytes 5-7/10\r\n"));
+	LoopbackServer redirector(http_response(302, "<html>Moved temporarily</html>",
+											"Location: " + target.base_url() + "/model.grib2\r\n"));
+	grib::HttpClient client({.base_url = redirector.base_url()});
+	const grib::Result<grib::HttpResponse> response = client.get_range("/model.grib2", 5, 3);
+	ASSERT_TRUE(response.has_value()) << response.error().message;
+	EXPECT_EQ(response->status_code, 206);
+	EXPECT_EQ(response->body, "abc");
+	EXPECT_EQ(target.last().headers.at("range"), "bytes=5-7");
+}
+
+TEST(HttpRange, RedirectBodiesShareOneMiBIndependentOfResponseLimit) {
+	const std::string half(512U * 1024U, 'x');
+	LoopbackServer target(http_response(206, "abc", "Content-Range: bytes 5-7/10\r\n"));
+	LoopbackServer second(http_response(302, half, "Location: " + target.base_url() + "\r\n"));
+	LoopbackServer first(http_response(307, half, "Location: " + second.base_url() + "\r\n"));
+	LoopbackServer extra("HTTP/1.1 302 Found\r\nLocation: " + first.base_url() +
+						 "\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n");
+
+	grib::HttpClient tiny({.base_url = first.base_url(), .max_response_bytes = 3});
+	const grib::Result<grib::HttpResponse> accepted = tiny.get_range("/start", 5, 3);
+	ASSERT_TRUE(accepted) << accepted.error().message;
+	EXPECT_EQ(accepted->body, "abc");
+
+	for (const std::size_t limit : {grib::HttpClientConfig{}.max_response_bytes, std::size_t{0}}) {
+		grib::HttpClient client({.base_url = extra.base_url(), .max_response_bytes = limit});
+		const grib::Result<grib::HttpResponse> rejected = client.get_range("/start", 5, 3);
+		ASSERT_FALSE(rejected);
+		EXPECT_EQ(rejected.error().code, grib::ErrorCode::InvalidRequest);
+	}
+	EXPECT_EQ(target.count(), 1U);
+}
+
+TEST(HttpClient, CapsRelativeRedirectLoops) {
+	LoopbackServer loop(http_response(302, "", "Location: /again\r\n"));
+	grib::HttpClient client({.base_url = loop.base_url()});
+	const grib::Result<grib::HttpResponse> result = client.get("/start");
+	ASSERT_FALSE(result);
+	EXPECT_EQ(result.error().code, grib::ErrorCode::NetworkError);
+	EXPECT_EQ(loop.last().target, "/again");
+	EXPECT_EQ(loop.count(), 11U);
+}
+
+TEST(HttpClient, StatusReasonColonDoesNotCreateFakeHeader) {
+	LoopbackServer server("HTTP/1.1 200 OK: ready\r\nContent-Length: 2\r\nConnection: close\r\n"
+						  "X-Real: ok\r\n\r\nhi");
+	grib::HttpClient client({.base_url = server.base_url()});
+	const grib::Result<grib::HttpResponse> result = client.get("/status");
+	ASSERT_TRUE(result.has_value()) << result.error().message;
+	EXPECT_EQ(result->body, "hi");
+	for (const auto& [name, value] : result->headers) {
+		EXPECT_FALSE(name.starts_with("HTTP/")) << "unexpected header: " << name << ": " << value;
+	}
 }
 } // namespace

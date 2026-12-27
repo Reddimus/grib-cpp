@@ -6,6 +6,41 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-26
+
+### Fixed
+
+- Use Git Bash for the native Windows ecCodes build when WSL also supplies
+  a `bash.exe` launcher.
+- Limited discarded HTTP redirect bodies to 1 MiB total per request, separate
+  from `max_response_bytes`, so small `get_range()` calls accept valid redirects.
+  Status lines containing colons no longer create synthetic headers.
+- Prevented HTTPS requests from following redirects to HTTP.
+- Normalized GRIB2 bitmap-masked and complex-packing embedded missing values
+  (`missingValueManagementUsed != 0`, DRT 5.2/5.3) collision-safely via
+  two-sentinel handle-clone disambiguation so valid physical values equal to
+  `missingValue` (e.g. `9999.0`) are preserved while true missing cells become
+  quiet `NaN` in `GribHandle::values()` and `ErrorCode::DecodeError` in
+  `GribHandle::nearest()`, backed by a new DRT 5.2 corpus fixture
+  (`16_complex_missing_2x2.grib2`).
+- Rejected zero-length (`_length == 0`) and negative-zero (`-0.0`) byte ranges
+  in `parse_ecmwf_index()` so corrupt ECMWF `.index` entries cannot silently
+  trigger open-ended EOF range requests.
+- Matched complete NOMADS ensemble fields, including [wgrib2](https://www.cpc.ncep.noaa.gov/products/wesley/wgrib2/ens.html)
+  tags such as `P-ENS=7`, rejecting unanchored substrings (`NONENS=+5`),
+  trailing garbage (`ENS=+12junk`), and malformed signs (`ENS=+-0`, `ENS=-0`)
+  while avoiding a per-line temporary string allocation.
+- Enforced `CoalescedRange` validity and bounded range containment in
+  `slice_entry()` even when callers pass a buffer larger than `range.length`.
+- Clarified Ubuntu 24.04 CMake 3.31+ installation in `CONTRIBUTING.md` and
+  corrected the installed `find_package(grib ...)` package name in
+  `SECURITY.md` and `.github/workflows/release.yml`.
+
+### Documentation
+
+- Add separate build and test instructions for native Windows 11 x64 and
+  Ubuntu 24.04 or 26.04 on WSL 2 in `CONTRIBUTING.md`.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added
@@ -139,7 +174,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Public-domain NOAA GRIB2 2 m-temperature sample committed as a decode
   test fixture; deterministic offline sidecar tests.
 
-[Unreleased]: https://github.com/Reddimus/grib-cpp/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Reddimus/grib-cpp/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/Reddimus/grib-cpp/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Reddimus/grib-cpp/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Reddimus/grib-cpp/compare/v0.1.2...v0.2.0
 [0.1.1]: https://github.com/Reddimus/grib-cpp/compare/v0.1.0...v0.1.1

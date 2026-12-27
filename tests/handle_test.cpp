@@ -222,6 +222,68 @@ TEST(GribHandle, NormalizesBitmapMissingValuesToNaNAndRejectsMaskedNearest) {
 	EXPECT_EQ(masked_pt.error().code, grib::ErrorCode::DecodeError);
 }
 
+TEST(GribHandle, NormalizesComplexPackingEmbeddedMissingValuesWithoutBitmap) {
+	const std::string complex_missing = read_corpus_seed("16_complex_missing_2x2.grib2");
+	ASSERT_FALSE(complex_missing.empty());
+	const grib::Result<grib::GribHandle> h =
+		grib::GribHandle::from_bytes(as_bytes(complex_missing));
+	ASSERT_TRUE(h.has_value()) << h.error().message;
+
+	const grib::Result<long> bitmap_present = h->get_long("bitmapPresent");
+	ASSERT_TRUE(bitmap_present.has_value());
+	EXPECT_EQ(*bitmap_present, 0);
+
+	const grib::Result<long> mvmu = h->get_long("missingValueManagementUsed");
+	ASSERT_TRUE(mvmu.has_value());
+	EXPECT_EQ(*mvmu, 1);
+
+	const grib::Result<std::vector<double>> vals = h->values();
+	ASSERT_TRUE(vals.has_value()) << vals.error().message;
+	ASSERT_EQ(vals->size(), 4U);
+	EXPECT_DOUBLE_EQ((*vals)[0], 285.0);
+	EXPECT_TRUE(std::isnan((*vals)[1]));
+	EXPECT_DOUBLE_EQ((*vals)[2], 290.0);
+	EXPECT_TRUE(std::isnan((*vals)[3]));
+
+	const grib::Result<double> ok_pt = h->nearest(40.0, -75.0);
+	ASSERT_TRUE(ok_pt.has_value()) << ok_pt.error().message;
+	EXPECT_DOUBLE_EQ(*ok_pt, 285.0);
+
+	const grib::Result<double> missing_pt = h->nearest(40.0, -74.0);
+	ASSERT_FALSE(missing_pt.has_value());
+	EXPECT_EQ(missing_pt.error().code, grib::ErrorCode::DecodeError);
+
+	// Collision safety: patch Section 5 referenceValue (bytes 154..157) from 280.0 to 9994.0 so
+	// physical cells decode to [9999.0, missing, 10004.0, missing]. Valid 9999.0 must NOT be
+	// mistaken for ecCodes' default 9999.0 missingValue sentinel.
+	std::string colliding = complex_missing;
+	ASSERT_GE(colliding.size(), 158U);
+	// IEEE-754 big-endian float32(9994.0f) == 0x461c2800
+	colliding[154] = static_cast<char>(0x46);
+	colliding[155] = static_cast<char>(0x1c);
+	colliding[156] = static_cast<char>(0x28);
+	colliding[157] = static_cast<char>(0x00);
+
+	const grib::Result<grib::GribHandle> ch = grib::GribHandle::from_bytes(as_bytes(colliding));
+	ASSERT_TRUE(ch.has_value()) << ch.error().message;
+
+	const grib::Result<std::vector<double>> cvals = ch->values();
+	ASSERT_TRUE(cvals.has_value()) << cvals.error().message;
+	ASSERT_EQ(cvals->size(), 4U);
+	EXPECT_DOUBLE_EQ((*cvals)[0], 9999.0);
+	EXPECT_TRUE(std::isnan((*cvals)[1]));
+	EXPECT_DOUBLE_EQ((*cvals)[2], 10004.0);
+	EXPECT_TRUE(std::isnan((*cvals)[3]));
+
+	const grib::Result<double> valid_9999 = ch->nearest(40.0, -75.0);
+	ASSERT_TRUE(valid_9999.has_value()) << valid_9999.error().message;
+	EXPECT_DOUBLE_EQ(*valid_9999, 9999.0);
+
+	const grib::Result<double> true_missing = ch->nearest(40.0, -74.0);
+	ASSERT_FALSE(true_missing.has_value());
+	EXPECT_EQ(true_missing.error().code, grib::ErrorCode::DecodeError);
+}
+
 TEST(GribFile, IteratesMultiMessageBufferAndDetectsTrailingTruncation) {
 	const std::string single = read_corpus_seed("01_minimal_2x2.grib2");
 	ASSERT_FALSE(single.empty());

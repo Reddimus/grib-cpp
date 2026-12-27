@@ -52,14 +52,15 @@ releases.
 2. Confirm installed packages include ecCodes, MEMFS, libaec archives, and
    upstream licenses.
 3. Confirm version `X.Y.Z` matches across `CMakeLists.txt` (`PROJECT_VERSION`),
-   `vcpkg.json`, `ports/grib-cpp/vcpkg.json`, `Formula/grib-cpp.rb`,
-   `docs/Doxyfile`, `include/grib/http_client.hpp`,
-   `tests/consumer/CMakeLists.txt`, and `CHANGELOG.md` (`## [X.Y.Z]`).
+   `vcpkg.json`, `docs/Doxyfile`, `include/grib/http_client.hpp`,
+   `tests/consumer/CMakeLists.txt`, and `CHANGELOG.md` (`## [X.Y.Z]`). Keep the
+   README example, Homebrew formula, and vcpkg overlay on the published release.
 4. Merge passing PRs to the default branch and confirm Linux, macOS, and
    Windows CI runs are green.
 5. Push a signed `vX.Y.Z` tag and verify `.github/workflows/release.yml`
    publishes the GitHub Release cleanly.
-6. After publishing `vX.Y.Z`, download the release tarball, compute its
-   SHA-256 and SHA-512 checksums, and open a follow-up PR pinning `sha256` in
-   `Formula/grib-cpp.rb`, `SHA512` in `ports/grib-cpp/portfile.cmake`, and the
-   matching `git-tree` in `versions/` (if present).
+6. After publishing `vX.Y.Z`, download the release tarball and open a follow-up
+   PR updating the `GIT_TAG` in `README.md`, the URL and SHA-256 in
+   `Formula/grib-cpp.rb`, the version in `ports/grib-cpp/vcpkg.json`, the SHA-512
+   in `ports/grib-cpp/portfile.cmake`, and the matching `git-tree` in `versions/`
+   (if present).

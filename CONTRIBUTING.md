@@ -26,7 +26,9 @@ git clone https://github.com/Reddimus/grib-cpp.git
 cd grib-cpp
 
 # Ubuntu 24.04 dependencies (python3 is build-only for ecCodes MEMFS).
-sudo apt install -y build-essential cmake ninja-build clang-format-18 \
+# Note: Ubuntu 24.04's stock apt `cmake` is 3.28.3; install CMake 3.31+
+# (e.g. from the Kitware APT repository or official release tarball).
+sudo apt install -y build-essential ninja-build clang-format-18 \
     clang-tidy-18 python3 doxygen libcurl4-openssl-dev \
     libopenjp2-7-dev libpng-dev zlib1g-dev
 
@@ -39,6 +41,52 @@ make test       # Run unit, property, and fuzz-corpus tests (ctest)
 
 The first build compiles ecCodes 2.50.0 and libaec 1.1.8 once and caches
 them inside `build/`.
+
+## Windows 11 and Ubuntu on WSL
+
+Run these commands from the repository root. Each platform needs its own build directory.
+
+### Windows 11 or later (x64)
+
+Install Visual Studio 2022 17.14+ with **Desktop development with C++**, Git for Windows, Python 3,
+Ninja and CMake 3.31+. From Start, open **x64 Native Tools Command Prompt
+for VS 2022** and run `powershell -NoProfile`. Check that `$env:VSCMD_ARG_TGT_ARCH`
+prints `x64` and `cl` reports version 19.44 or newer for x64.
+If `cmake --version` selects an older bundled copy, put the newer CMake
+`bin` directory first on `PATH` in that shell. Set `$env:VCPKG_ROOT` to a
+[bootstrapped vcpkg checkout](https://learn.microsoft.com/vcpkg/get_started/get-started).
+CMake installs dependencies from `vcpkg.json` on the first configure.
+Choose a short checkout path without spaces, such as `C:\src\grib-cpp`.
+ecBuild uses Git Bash to process Windows paths. For a portable Git install,
+pass `"-DGRIB_BASH_EXECUTABLE=D:/PortableGit/bin/bash.exe"` to CMake.
+
+```powershell
+cmake -S . -B build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+  -DVCPKG_TARGET_TRIPLET=x64-windows -DGRIB_ENABLE_LTO=OFF
+cmake --build build-windows --parallel 4
+ctest --test-dir build-windows --output-on-failure
+```
+
+### Ubuntu on WSL 2
+
+Use Ubuntu 24.04 or 26.04 with GCC 13+ and CMake 3.31+. Clone with Linux Git
+under `~/src` and run the commands in Ubuntu.
+Ubuntu 24.04 ships CMake 3.28, so the commands below install a newer copy with pipx.
+
+```bash
+sudo apt update
+sudo apt install build-essential git cmake ninja-build pkg-config python3 pipx \
+  libcurl4-openssl-dev libopenjp2-7-dev libpng-dev zlib1g-dev
+. /etc/os-release
+if [ "$VERSION_ID" = "24.04" ]; then
+  pipx install 'cmake>=3.31'
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+cmake -S . -B build-wsl -G Ninja -DCMAKE_BUILD_TYPE=Release -DGRIB_ENABLE_LTO=OFF
+cmake --build build-wsl --parallel 4
+ctest --test-dir build-wsl --output-on-failure
+```
 
 ## Development workflow
 

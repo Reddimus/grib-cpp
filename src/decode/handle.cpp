@@ -3,6 +3,7 @@
 
 #include "grib/handle.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <eccodes.h>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -141,10 +143,15 @@ bool valid_handle_and_key(const void* h, std::string_view key) noexcept {
 	return h != nullptr && !key.empty() && key.find('\0') == std::string_view::npos;
 }
 
-std::optional<double> bitmap_missing_value(codes_handle* h) noexcept {
+std::optional<double> active_missing_value(codes_handle* h) noexcept {
 	long bitmap_present = 0;
-	if (codes_get_long(h, "bitmapPresent", &bitmap_present) != CODES_SUCCESS ||
-		bitmap_present == 0) {
+	const bool has_bitmap =
+		codes_get_long(h, "bitmapPresent", &bitmap_present) == CODES_SUCCESS && bitmap_present != 0;
+	long missing_mgmt = 0;
+	const bool has_embedded_missing =
+		codes_get_long(h, "missingValueManagementUsed", &missing_mgmt) == CODES_SUCCESS &&
+		missing_mgmt != 0;
+	if (!has_bitmap && !has_embedded_missing) {
 		return std::nullopt;
 	}
 	double missing = 0.0;
@@ -152,6 +159,74 @@ std::optional<double> bitmap_missing_value(codes_handle* h) noexcept {
 		return std::nullopt;
 	}
 	return missing;
+}
+
+using OwnedCodesHandle = std::unique_ptr<codes_handle, decltype(&codes_handle_delete)>;
+using OwnedCodesNearest = std::unique_ptr<codes_nearest, decltype(&codes_grib_nearest_delete)>;
+
+double alternate_missing_sentinel(double primary) noexcept {
+	return (primary == -9999.0) ? -19999.0 : -9999.0;
+}
+
+OwnedCodesHandle clone_with_missing_value(codes_handle* handle, double alt_missing) noexcept {
+	OwnedCodesHandle clone(codes_handle_clone(handle), &codes_handle_delete);
+	if (!clone) {
+		return {nullptr, &codes_handle_delete};
+	}
+	if (codes_set_double(clone.get(), "missingValue", alt_missing) != CODES_SUCCESS) {
+		return {nullptr, &codes_handle_delete};
+	}
+	return clone;
+}
+
+struct NearestQueryResult {
+	std::array<double, 4> vals{};
+	std::array<double, 4> dist{};
+	std::array<int, 4> idx{};
+	std::size_t len{0};
+};
+
+Result<NearestQueryResult> find_nearest_candidates(codes_nearest* near, codes_handle* handle,
+												   double lat, double lon, unsigned long flags) {
+	std::array<double, 4> lats{};
+	std::array<double, 4> lons{};
+	NearestQueryResult out;
+	out.len = 4U;
+	const int err =
+		codes_grib_nearest_find(near, handle, lat, lon, flags, lats.data(), lons.data(),
+								out.vals.data(), out.dist.data(), out.idx.data(), &out.len);
+	if (err != CODES_SUCCESS || out.len == 0U || out.len > 4U) {
+		return std::unexpected(
+			Error::decode(std::string("nearest_find: ") + codes_get_error_message(err)));
+	}
+	return out;
+}
+
+Result<bool> probe_nearest_is_missing(codes_handle* handle, double lat, double lon, int target_idx,
+									  double alt_missing) {
+	const OwnedCodesHandle clone = clone_with_missing_value(handle, alt_missing);
+	if (!clone) {
+		return std::unexpected(
+			Error::decode("Failed to disambiguate missing value on cloned handle"));
+	}
+	int err = 0;
+	const OwnedCodesNearest probe_near(codes_grib_nearest_new(clone.get(), &err),
+									   &codes_grib_nearest_delete);
+	if (!probe_near || err != CODES_SUCCESS) {
+		return std::unexpected(
+			Error::decode(std::string("nearest_new: ") + codes_get_error_message(err)));
+	}
+	const Result<NearestQueryResult> found =
+		find_nearest_candidates(probe_near.get(), clone.get(), lat, lon, 0);
+	if (!found) {
+		return std::unexpected(found.error());
+	}
+	for (std::size_t i = 0; i < found->len; ++i) {
+		if (found->idx[i] == target_idx) {
+			return !std::isfinite(found->vals[i]) || found->vals[i] == alt_missing;
+		}
+	}
+	return std::unexpected(Error::decode("nearest_find probe index mismatch"));
 }
 
 bool grid_size_within_limit(codes_handle* h) noexcept {
@@ -317,11 +392,28 @@ Result<std::vector<double>> GribHandle::values() const {
 			Error::decode(std::string("get_double_array values: ") + codes_get_error_message(err)));
 	}
 	v.resize(size);
-	if (const std::optional<double> missing = bitmap_missing_value(handle)) {
-		const double qnan = std::numeric_limits<double>::quiet_NaN();
-		for (double& sample : v) {
-			if (sample == *missing) {
-				sample = qnan;
+	if (const std::optional<double> missing = active_missing_value(handle)) {
+		const bool saw_sentinel =
+			std::ranges::any_of(v, [m = *missing](double sample) { return sample == m; });
+		if (saw_sentinel) {
+			const double alt_missing = alternate_missing_sentinel(*missing);
+			const OwnedCodesHandle clone = clone_with_missing_value(handle, alt_missing);
+			if (!clone) {
+				return std::unexpected(
+					Error::decode("Failed to disambiguate missing values on cloned handle"));
+			}
+			std::vector<double> probe(v.size());
+			std::size_t probe_size = probe.size();
+			err = codes_get_double_array(clone.get(), "values", probe.data(), &probe_size);
+			if (err != CODES_SUCCESS || probe_size != v.size()) {
+				return std::unexpected(Error::decode(std::string("get_double_array values: ") +
+													 codes_get_error_message(err)));
+			}
+			const double qnan = std::numeric_limits<double>::quiet_NaN();
+			for (std::size_t i = 0; i < v.size(); ++i) {
+				if (v[i] == *missing && probe[i] == alt_missing) {
+					v[i] = qnan;
+				}
 			}
 		}
 	}
@@ -357,38 +449,38 @@ Result<double> GribHandle::nearest(double lat, double lon) const {
 	}
 	codes_nearest* const near = static_cast<codes_nearest*>(nearest_);
 
-	std::array<double, 4> lats{};
-	std::array<double, 4> lons{};
-	std::array<double, 4> vals{};
-	std::array<double, 4> dist{};
-	std::array<int, 4> idx{};
-	std::size_t len = 4U;
-	err = codes_grib_nearest_find(near, handle, lat, lon,
-								  CODES_NEAREST_SAME_GRID | CODES_NEAREST_SAME_DATA, lats.data(),
-								  lons.data(), vals.data(), dist.data(), idx.data(), &len);
-	if (err != CODES_SUCCESS || len == 0U || len > 4U) {
-		return std::unexpected(
-			Error::decode(std::string("nearest_find: ") + codes_get_error_message(err)));
+	const Result<NearestQueryResult> found = find_nearest_candidates(
+		near, handle, lat, lon, CODES_NEAREST_SAME_GRID | CODES_NEAREST_SAME_DATA);
+	if (!found) {
+		return std::unexpected(found.error());
 	}
 	std::optional<std::size_t> best;
-	for (std::size_t i = 0; i < len; ++i) {
-		if (!std::isfinite(dist[i]) || dist[i] < 0.0) {
+	for (std::size_t i = 0; i < found->len; ++i) {
+		if (!std::isfinite(found->dist[i]) || found->dist[i] < 0.0) {
 			continue;
 		}
-		if (!best.has_value() || dist[i] < dist[*best]) {
+		if (!best.has_value() || found->dist[i] < found->dist[*best]) {
 			best = i;
 		}
 	}
 	if (!best.has_value()) {
 		return std::unexpected(Error::decode("nearest_find returned no valid grid distances"));
 	}
-	const double value = vals[*best];
+	const double value = found->vals[*best];
 	if (!std::isfinite(value)) {
 		return std::unexpected(Error::decode("Nearest grid point value is non-finite"));
 	}
-	if (const std::optional<double> missing = bitmap_missing_value(handle)) {
+	if (const std::optional<double> missing = active_missing_value(handle)) {
 		if (value == *missing) {
-			return std::unexpected(Error::decode("Nearest grid point is masked by bitmap"));
+			const double alt_missing = alternate_missing_sentinel(*missing);
+			const Result<bool> is_missing =
+				probe_nearest_is_missing(handle, lat, lon, found->idx[*best], alt_missing);
+			if (!is_missing) {
+				return std::unexpected(is_missing.error());
+			}
+			if (*is_missing) {
+				return std::unexpected(Error::decode("Nearest grid point is masked or missing"));
+			}
 		}
 	}
 	return value;

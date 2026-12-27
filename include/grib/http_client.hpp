@@ -39,10 +39,11 @@ struct HttpResponse {
 struct HttpClientConfig {
 	/// Optional URL prefix for relative paths
 	std::string base_url{};					  // NOLINT(readability-redundant-member-init)
-	std::string user_agent{"grib-cpp/0.3.0"}; ///< HTTP User-Agent header value
+	std::string user_agent{"grib-cpp/0.3.1"}; ///< HTTP User-Agent header value
 	std::chrono::seconds timeout{120};		  ///< Total request timeout
 	bool verify_ssl{true};					  ///< Verify TLS peer certificates and hostnames
-	/// Maximum decompressed response body size in bytes; 0 disables the limit.
+	/// Maximum decompressed final body size in bytes (0 disables this limit).
+	/// Discarded redirect bodies have a separate 1 MiB limit per request.
 	std::size_t max_response_bytes{64 * 1024 * 1024};
 };
 

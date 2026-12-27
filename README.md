@@ -68,7 +68,7 @@ parameter vocabularies:
 | Surface / 2 m level | `2 m above ground` | `sfc` (`levtype`) |
 | Pressure level | `500 mb` | `500` (`levelist`) |
 | Control ensemble member | `ENS=low-res ctl` / `ENS=hi-res ctl` (`member == 0`) | `"type":"cf"` (`member == 0`) |
-| Perturbed member `N` | `ENS=+N` (`member == N`) | `"type":"pf","number":"N"` (`member == N`) |
+| Perturbed member `N` | `ENS=+N` or `P-ENS=N` (`member == N`) | `"type":"pf","number":"N"` (`member == N`) |
 | Parser entrypoint | `grib::parse_nomads_idx()` | `grib::parse_ecmwf_index()` |
 
 ## Platform support matrix
@@ -78,9 +78,12 @@ parameter vocabularies:
 | Linux `x86_64` | GCC 13+ / Clang 18+ | Primary (CI verified) | Full tests, consumers, ASan/UBSan, TSan, `clang-tidy`, Clang 19 libFuzzer replay, benchmarks |
 | Linux `arm64` | GCC 13+ / Clang 18+ | Primary (CI verified) | Native `ubuntu-24.04-arm` build and test suite |
 | macOS `arm64` / `x86_64` | AppleClang / Homebrew LLVM | Primary (CI verified) | Full tests, relocated consumers, Homebrew formula (`Formula/grib-cpp.rb`) |
-| Windows `x64` | MSVC + vcpkg manifest | Experimental (CI) | Wired via root `vcpkg.json` manifest mode and `ports/grib-cpp/` |
+| Windows 11+ `x64` | MSVC 19.44+ with vcpkg | CI verified | Build with Ninja and the root `vcpkg.json` manifest |
+| Ubuntu on WSL 2 `x86_64` | GCC + Ninja | Tested on Ubuntu 26.04 | Build in the Linux filesystem with the Ubuntu dependencies below |
 
 ## Build and test
+
+[Build and test from source on Windows 11 or Ubuntu under WSL 2](CONTRIBUTING.md#windows-11-and-ubuntu-on-wsl).
 
 Install CMake 3.31+, a C++23 compiler, Python 3 (build-only for ecCodes MEMFS
 embedding), libcurl 7.85+ (with thread-safe `curl_global_init`), OpenJPEG,
@@ -167,11 +170,13 @@ examples against yesterday's 00z cycle.
   (failing if a server ignores `Range`), a single matching `Content-Range`
   header, exact body length, and bounded header/body limits (64 MiB default;
   set `max_response_bytes = 0` for larger full-file downloads).
-- **Hardened GRIB2 framing & bitmaps:** GRIB2 Section 1–7 framing and grid
-  size bounds are validated before decoding. Truncated messages return
-  `ErrorCode::DecodeError` rather than clean EOF. Bitmap-masked values become
-  quiet `NaN` in `GribHandle::values()`, and `GribHandle::nearest()` returns
-  `ErrorCode::DecodeError` when the nearest cell is masked or non-finite.
+- **Hardened GRIB2 framing & missing values:** GRIB2 Section 1–7 framing and
+  grid size bounds are validated before decoding. Truncated messages return
+  `ErrorCode::DecodeError` rather than clean EOF. Bitmap-masked cells and
+  complex-packing embedded missing values (`missingValueManagementUsed != 0`)
+  become quiet `NaN` in `GribHandle::values()`, and `GribHandle::nearest()`
+  returns `ErrorCode::DecodeError` when the nearest cell is masked, missing,
+  or non-finite.
 - **Thread safety:** `GribHandle` construction serializes first-time ecCodes
   initialization and enables ecCodes POSIX locks on Unix; independent handles
   decode concurrently across threads. `HttpClient` requires external
