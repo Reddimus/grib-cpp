@@ -40,8 +40,6 @@
 
 namespace {
 
-using namespace std::chrono_literals;
-
 #ifdef _WIN32
 using Socket = SOCKET;
 using AddressLength = int;
@@ -96,7 +94,7 @@ struct RecordedRequest {
 };
 
 /// Accepts connections on 127.0.0.1, records each request, and replies with a
-/// fixed response, or never replies when `response` is empty.
+/// fixed response.
 class LoopbackServer {
 public:
 	explicit LoopbackServer(std::string response) : response_(std::move(response)) {
@@ -106,26 +104,25 @@ public:
 		address.sin_family = AF_INET;
 		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 		address.sin_port = 0;
+		AddressLength length = sizeof(address);
 		if (listener_ == kInvalidSocket ||
 			::bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
-			::listen(listener_, 8) != 0) {
-			return;
+			::listen(listener_, 8) != 0 ||
+			::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+			if (listener_ != kInvalidSocket) {
+				close_socket(listener_);
+			}
+			throw std::runtime_error("Failed to start loopback HTTP server");
 		}
-		AddressLength length = sizeof(address);
-		::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length);
 		port_ = ntohs(address.sin_port);
 		thread_ = std::thread([this] { serve(); });
 	}
 
 	~LoopbackServer() {
 		stopping_ = true;
-		if (listener_ != kInvalidSocket) {
-			::shutdown(listener_, kShutdownBoth);
-			close_socket(listener_);
-		}
-		if (thread_.joinable()) {
-			thread_.join();
-		}
+		::shutdown(listener_, kShutdownBoth);
+		close_socket(listener_);
+		thread_.join();
 	}
 
 	LoopbackServer(const LoopbackServer&) = delete;
@@ -208,12 +205,6 @@ private:
 			requests_.push_back(request);
 		}
 
-		if (response_.empty()) {
-			while (!stopping_) {
-				std::this_thread::sleep_for(10ms);
-			}
-			return;
-		}
 #ifdef SO_NOSIGPIPE
 		const int no_sigpipe = 1;
 		(void)::setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
@@ -257,6 +248,8 @@ TEST(HttpClient, PreservesBodyAndEmptyHeaders) {
 	const grib::Result<grib::HttpResponse> result = client.get("/weather");
 	ASSERT_TRUE(result);
 	EXPECT_EQ(result->body, "hello");
+	ASSERT_FALSE(result->headers.empty());
+	EXPECT_EQ(result->headers.back().first, "X-Empty");
 	EXPECT_EQ(result->headers.back().second, "");
 }
 TEST(HttpClient, BoundsDecompressedResponses) {
@@ -291,8 +284,13 @@ TEST(HttpClient, RelativeQueriesMayContainUrls) {
 TEST(HttpRange, RejectsOverflowAndIgnoredRanges) {
 	LoopbackServer server(http_response(200, "wrong"));
 	grib::HttpClient client({.base_url = server.base_url()});
-	EXPECT_FALSE(client.get_range("/file", std::numeric_limits<std::uint64_t>::max(), 2));
+	const grib::Result<grib::HttpResponse> overflow =
+		client.get_range("/file", std::numeric_limits<std::uint64_t>::max(), 2);
+	ASSERT_FALSE(overflow);
+	EXPECT_EQ(overflow.error().code, grib::ErrorCode::InvalidRequest);
+	EXPECT_EQ(server.count(), 0U);
 	EXPECT_FALSE(client.get_range("/file", 5, 3));
+	EXPECT_EQ(server.count(), 1U);
 }
 TEST(HttpRange, VerifiesContentRangeAndRequest) {
 	LoopbackServer server(http_response(206, "abc", "Content-Range: bytes 5-7/10\r\n"));
@@ -306,12 +304,14 @@ TEST(HttpRange, RejectsMismatchedOffsets) {
 	LoopbackServer server(http_response(206, "abc", "Content-Range: bytes 0-2/10\r\n"));
 	grib::HttpClient client({.base_url = server.base_url()});
 	EXPECT_FALSE(client.get_range("/file", 5, 3));
+	EXPECT_EQ(server.count(), 1U);
 }
 
 TEST(HttpRange, RejectsPrematurePartialResponses) {
 	LoopbackServer server(http_response(206, "ab", "Content-Range: bytes 5-6/10\r\n"));
 	grib::HttpClient client({.base_url = server.base_url()});
 	EXPECT_FALSE(client.get_range("/file", 5, 3));
+	EXPECT_EQ(server.count(), 1U);
 }
 TEST(HttpRange, RetryWrapperRetainsRangeAcrossAttempts) {
 	LoopbackServer server(http_response(503, "busy"));
@@ -328,9 +328,11 @@ TEST(HttpRange, OpenEndedResponsesMustReachKnownEof) {
 	LoopbackServer short_server(http_response(206, "abc", "Content-Range: bytes 5-7/10\r\n"));
 	grib::HttpClient client({.base_url = short_server.base_url()});
 	EXPECT_FALSE(client.get_range("/file", 5, 0));
+	EXPECT_EQ(short_server.count(), 1U);
 	LoopbackServer unknown(http_response(206, "abc", "Content-Range: bytes 5-7/*\r\n"));
 	grib::HttpClient unknown_client({.base_url = unknown.base_url()});
 	EXPECT_FALSE(unknown_client.get_range("/file", 5, 0));
+	EXPECT_EQ(unknown.count(), 1U);
 	LoopbackServer complete(http_response(206, "abcde", "Content-Range: bytes 5-9/10\r\n"));
 	grib::HttpClient complete_client({.base_url = complete.base_url()});
 	EXPECT_TRUE(complete_client.get_range("/file", 5, 0));
@@ -341,6 +343,7 @@ TEST(HttpRange, RejectsDuplicateContentRangeHeaders) {
 		206, "abc", "Content-Range: bytes 5-7/10\r\nContent-Range: bytes 5-7/10\r\n"));
 	grib::HttpClient client({.base_url = server.base_url()});
 	EXPECT_FALSE(client.get_range("/file", 5, 3));
+	EXPECT_EQ(server.count(), 1U);
 }
 
 TEST(HttpRange, NonStatusHttpHeaderDoesNotResetAccumulatedHeaders) {
@@ -349,6 +352,7 @@ TEST(HttpRange, NonStatusHttpHeaderDoesNotResetAccumulatedHeaders) {
 		"Content-Range: bytes 5-7/10\r\nHTTP/foo: bar\r\nContent-Range: bytes 5-7/10\r\n"));
 	grib::HttpClient client({.base_url = server.base_url()});
 	EXPECT_FALSE(client.get_range("/file", 5, 3));
+	EXPECT_EQ(server.count(), 1U);
 }
 
 TEST(FetchRecords, CoalescesNearbyEntriesIntoSingleHttpRange) {

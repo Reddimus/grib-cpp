@@ -78,6 +78,13 @@ set(_grib_ep_common_args
 if(CMAKE_C_COMPILER)
     list(APPEND _grib_ep_common_args -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER})
 endif()
+# ExternalProject configures separate build trees, so pass on the parent's launchers.
+foreach(_lang IN ITEMS C CXX)
+    if(DEFINED CMAKE_${_lang}_COMPILER_LAUNCHER)
+        string(REPLACE ";" "|" _launcher "${CMAKE_${_lang}_COMPILER_LAUNCHER}")
+        list(APPEND _grib_ep_common_args "-DCMAKE_${_lang}_COMPILER_LAUNCHER=${_launcher}")
+    endif()
+endforeach()
 if(CMAKE_OSX_SYSROOT)
     list(APPEND _grib_ep_common_args -DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT})
 endif()

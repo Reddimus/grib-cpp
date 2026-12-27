@@ -188,15 +188,19 @@ TEST(Retry, TypedErrorsHonorPolicyFlags) {
 	EXPECT_FALSE(grib::should_retry(grib::Error::server("busy"), policy));
 }
 
-TEST(RateLimiter, EmptyFullRefillAndZeroWait) {
+TEST(RateLimiter, BurstAndResetWithZeroWait) {
 	grib::RateLimiter limiter(
-		{.max_tokens = 2, .refill_interval = std::chrono::milliseconds{5}, .initial_tokens = 2});
+		{.max_tokens = 2, .refill_interval = std::chrono::hours{1}, .initial_tokens = 2});
 	EXPECT_TRUE(limiter.acquire_for(std::chrono::milliseconds{0}));
 	EXPECT_TRUE(limiter.try_acquire());
 	EXPECT_FALSE(limiter.try_acquire());
-	EXPECT_TRUE(limiter.acquire_for(std::chrono::milliseconds{100}));
 	limiter.reset();
 	EXPECT_EQ(limiter.available_tokens(), 2);
+}
+TEST(RateLimiter, RefillPermitsAcquisitionFromEmptyBucket) {
+	grib::RateLimiter limiter(
+		{.max_tokens = 1, .refill_interval = std::chrono::milliseconds{5}, .initial_tokens = 0});
+	EXPECT_TRUE(limiter.acquire_for(std::chrono::seconds{1}));
 }
 TEST(RateLimiter, InvalidConfigurationAndLongDeadlineAreBounded) {
 	grib::RateLimiter invalid(
