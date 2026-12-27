@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using grib::GribIndexEntry;
@@ -54,6 +55,21 @@ TEST(NomadsIdx, ParsesEnsembleMember) {
 	EXPECT_EQ((*r)[3].member, -1); // trailing garbage must not match
 	EXPECT_EQ((*r)[4].member, -1); // double sign (+-0) must not alias control 0
 	EXPECT_EQ((*r)[5].member, -1); // negative zero (-0) must not alias control 0
+}
+
+TEST(NomadsIdx, RecognizesOnlyCompleteWgrib2MemberFields) {
+	const std::vector<std::pair<std::string, int>> cases{
+		{"P-ENS=7", 7},	  {"MM-ENS=7", 7},	 {"NP-ENS=7", 7},  {"IC-ENS=7", 7},
+		{"MP-ENS=7", 7},  {"ICMP-ENS=7", 7}, {"XP-ENS=7", -1}, {"P-ENS=7junk", -1},
+		{"P-ENS=+7", -1}, {"P-ENS=ctl", -1}};
+	for (const auto& [tag, expected] : cases) {
+		SCOPED_TRACE(tag);
+		const grib::Result<std::vector<GribIndexEntry>> parsed =
+			grib::parse_nomads_idx("1:0:d=2026051700:TMP:surface:anl:extra:" + tag + ":");
+		ASSERT_TRUE(parsed);
+		ASSERT_EQ(parsed->size(), 1U);
+		EXPECT_EQ(parsed->front().member, expected);
+	}
 }
 
 TEST(NomadsIdx, RejectsBadOffset) {

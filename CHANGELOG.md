@@ -10,13 +10,10 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- Cleared intermediate HTTP 3xx redirect response bodies in `HttpClient` so
-  redirects carrying HTML/XML bodies no longer corrupt `get()` payloads, trip
-  small `max_response_bytes` limits, or break `get_range()` `Content-Range`
-  validation, and stopped HTTP status lines containing colons in the reason
-  phrase from being recorded as synthetic headers.
-- Prevented silent HTTPS-to-HTTP protocol downgrade on redirects by restricting
-  `CURLOPT_REDIR_PROTOCOLS_STR` to `"https"` for `https://` requests.
+- Limited discarded HTTP redirect bodies to 1 MiB total per request, separate
+  from `max_response_bytes`, so small `get_range()` calls accept valid redirects.
+  Status lines containing colons no longer create synthetic headers.
+- Prevented HTTPS requests from following redirects to HTTP.
 - Normalized GRIB2 bitmap-masked and complex-packing embedded missing values
   (`missingValueManagementUsed != 0`, DRT 5.2/5.3) collision-safely via
   two-sentinel handle-clone disambiguation so valid physical values equal to
@@ -27,8 +24,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Rejected zero-length (`_length == 0`) and negative-zero (`-0.0`) byte ranges
   in `parse_ecmwf_index()` so corrupt ECMWF `.index` entries cannot silently
   trigger open-ended EOF range requests.
-- Anchored NOMADS `ENS=` parsing to colon-delimited trailing fields with strict
-  unsigned digit parsing, rejecting unanchored substrings (`NONENS=+5`),
+- Matched complete NOMADS ensemble fields, including [wgrib2](https://www.cpc.ncep.noaa.gov/products/wesley/wgrib2/ens.html)
+  tags such as `P-ENS=7`, rejecting unanchored substrings (`NONENS=+5`),
   trailing garbage (`ENS=+12junk`), and malformed signs (`ENS=+-0`, `ENS=-0`)
   while avoiding a per-line temporary string allocation.
 - Enforced `CoalescedRange` validity and bounded range containment in

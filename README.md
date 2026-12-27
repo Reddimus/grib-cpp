@@ -68,7 +68,7 @@ parameter vocabularies:
 | Surface / 2 m level | `2 m above ground` | `sfc` (`levtype`) |
 | Pressure level | `500 mb` | `500` (`levelist`) |
 | Control ensemble member | `ENS=low-res ctl` / `ENS=hi-res ctl` (`member == 0`) | `"type":"cf"` (`member == 0`) |
-| Perturbed member `N` | `ENS=+N` (`member == N`) | `"type":"pf","number":"N"` (`member == N`) |
+| Perturbed member `N` | `ENS=+N` or `P-ENS=N` (`member == N`) | `"type":"pf","number":"N"` (`member == N`) |
 | Parser entrypoint | `grib::parse_nomads_idx()` | `grib::parse_ecmwf_index()` |
 
 ## Platform support matrix
@@ -110,7 +110,7 @@ LLVM Clang libFuzzer targets with `-DGRIB_BUILD_FUZZERS=ON`. See
 include(FetchContent)
 FetchContent_Declare(grib_cpp
     GIT_REPOSITORY https://github.com/Reddimus/grib-cpp.git
-    GIT_TAG v0.3.1)
+    GIT_TAG v0.3.0)
 FetchContent_MakeAvailable(grib_cpp)
 target_link_libraries(your_target PRIVATE grib::grib)
 ```

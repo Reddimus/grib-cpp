@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <curl/curl.h>
 #include <limits>
 #include <memory>
@@ -15,6 +16,7 @@ namespace {
 
 constexpr std::size_t kMaxHeaderBytes = 256U * 1024U;
 constexpr std::size_t kMaxRedirectBodyBytes = 1U * 1024U * 1024U;
+constexpr int kMaxRedirects = 10;
 
 bool is_ascii_alpha(char ch) noexcept {
 	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
@@ -151,14 +153,11 @@ std::size_t write_callback(char* data, std::size_t size, std::size_t count,
 	return curl_callback_bridge(
 		data, size, count, userdata, [](ResponseSink& sink, std::string_view chunk) {
 			if (sink.redirecting) {
-				if (sink.limit > 0) {
-					const std::size_t cap = std::max(sink.limit, kMaxRedirectBodyBytes);
-					if (chunk.size() > cap - sink.redirect_body_bytes) {
-						sink.body_overflowed = true;
-						return false;
-					}
-					sink.redirect_body_bytes += chunk.size();
+				if (chunk.size() > kMaxRedirectBodyBytes - sink.redirect_body_bytes) {
+					sink.body_overflowed = true;
+					return false;
 				}
+				sink.redirect_body_bytes += chunk.size();
 				return true;
 			}
 			if (sink.limit > 0 && chunk.size() > sink.limit - sink.response.body.size()) {
@@ -182,7 +181,6 @@ std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 				sink.response.headers.clear();
 				sink.response.body.clear();
 				sink.header_bytes = line.size();
-				sink.redirect_body_bytes = 0;
 				sink.current_status = *status;
 				sink.redirecting = false;
 				return true;
@@ -209,6 +207,46 @@ std::size_t header_callback(char* data, std::size_t size, std::size_t count,
 			}
 			return true;
 		});
+}
+
+// Automatic following can hide intermediate bodies from the write callback.
+// Let libcurl resolve each Location, but share one byte budget and timeout.
+CURLcode perform_with_redirects(CURL* curl, const ResponseSink& sink,
+								std::chrono::seconds timeout) {
+	using Clock = std::chrono::steady_clock;
+	const Clock::time_point start = Clock::now();
+	const std::chrono::milliseconds budget =
+		std::min(timeout, std::chrono::seconds{std::numeric_limits<long>::max() / 1000});
+	for (int redirects = 0;; ++redirects) {
+		if (budget.count() > 0) {
+			const std::chrono::milliseconds remaining =
+				budget -
+				std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
+			if (remaining.count() <= 0) {
+				return CURLE_OPERATION_TIMEDOUT;
+			}
+			const CURLcode timer =
+				curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(remaining.count()));
+			if (timer != CURLE_OK) {
+				return timer;
+			}
+		}
+		const CURLcode result = curl_easy_perform(curl);
+		if (result != CURLE_OK || !sink.redirecting) {
+			return result;
+		}
+		if (redirects == kMaxRedirects) {
+			return CURLE_TOO_MANY_REDIRECTS;
+		}
+		char* next = nullptr;
+		if (curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &next) != CURLE_OK || !next) {
+			return CURLE_URL_MALFORMAT;
+		}
+		const CURLcode follow = curl_easy_setopt(curl, CURLOPT_URL, next);
+		if (follow != CURLE_OK) {
+			return follow;
+		}
+	}
 }
 
 bool invalid_header(std::string_view value) {
@@ -310,38 +348,34 @@ Result<HttpResponse> HttpClient::perform(std::string_view path, const char* rang
 					  .header_overflowed = false};
 	CURL* curl = impl_->curl;
 	curl_easy_reset(curl);
-	const long timeout = static_cast<long>(
-		std::min(config.timeout.count(),
-				 static_cast<std::chrono::seconds::rep>(std::numeric_limits<long>::max())));
 	const long verify = config.verify_ssl ? 1L : 0L;
-	const char* const redir_protocols = is_https_url(url) ? "https" : "http,https";
+	const char* const protocols = is_https_url(url) ? "https" : "http,https";
 	const bool configured =
 		curl_easy_setopt(curl, CURLOPT_URL, url.c_str()) == CURLE_OK &&
-		curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https") == CURLE_OK &&
-		curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, redir_protocols) == CURLE_OK &&
+		curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, protocols) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &write_callback) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, &header_callback) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_HEADERDATA, &sink) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.get()) == CURLE_OK &&
-		curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_USERAGENT, config.user_agent.c_str()) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_RANGE, range) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, range ? "identity" : "") == CURLE_OK &&
-		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L) == CURLE_OK &&
-		curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, verify) == CURLE_OK &&
 		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, verify * 2L) == CURLE_OK;
 	if (!configured) {
 		return std::unexpected(Error::network("libcurl rejected a required option"));
 	}
-	const CURLcode result = curl_easy_perform(curl);
+	const CURLcode result = perform_with_redirects(curl, sink, config.timeout);
 	if (sink.header_overflowed) {
 		return std::unexpected(
 			Error::invalid_request("Response headers exceeded internal safety limit"));
 	}
 	if (sink.body_overflowed) {
+		if (sink.redirecting) {
+			return std::unexpected(Error::invalid_request("Redirect bodies exceeded 1 MiB total"));
+		}
 		return std::unexpected(
 			Error::invalid_request("Response exceeded HttpClientConfig::max_response_bytes"));
 	}

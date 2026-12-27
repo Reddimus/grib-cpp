@@ -78,15 +78,22 @@ int parse_non_negative_member(std::string_view digits) noexcept {
 			   : -1;
 }
 
-// GEFS/SREF .idx records carry an ensemble tag as a trailing colon-delimited
-// field, e.g. "ENS=+12" (perturbed member 12), "ENS=low-res ctl" / "ENS=hi-res ctl"
-// (control == member 0). Absent or malformed => -1 (deterministic / n/a).
+// wgrib2 -ens (Code Table 4.6). Only plain ENS permits control names or a plus sign.
 int parse_nomads_member(std::span<const std::string_view> trailing_fields) {
 	for (const std::string_view field : trailing_fields) {
-		if (!field.starts_with("ENS=")) {
+		const std::size_t sep = field.find('=');
+		if (sep == std::string_view::npos) {
 			continue;
 		}
-		const std::string_view tok = field.substr(4);
+		const std::string_view tag = field.substr(0, sep);
+		const std::string_view tok = field.substr(sep + 1);
+		if (tag == "MM-ENS" || tag == "NP-ENS" || tag == "P-ENS" || tag == "IC-ENS" ||
+			tag == "MP-ENS" || tag == "ICMP-ENS") {
+			return parse_non_negative_member(tok);
+		}
+		if (tag != "ENS") {
+			continue;
+		}
 		if (tok == "low-res ctl" || tok == "hi-res ctl" || tok == "ctl") {
 			return 0;
 		}

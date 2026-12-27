@@ -1,6 +1,6 @@
 {
   "name": "grib-cpp",
-  "version-semver": "0.3.1",
+  "version-semver": "0.3.0",
   "description": "C++23 GRIB2 byte-range sidecar, HTTP range fetch, and static ecCodes decoding SDK",
   "homepage": "https://github.com/Reddimus/grib-cpp",
   "license": "MIT",
