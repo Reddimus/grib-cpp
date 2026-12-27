@@ -4,8 +4,8 @@
 class GribCpp < Formula
   desc "C++23 GRIB2 byte-range sidecar, HTTP range fetch, and static ecCodes SDK"
   homepage "https://github.com/Reddimus/grib-cpp"
-  url "https://github.com/Reddimus/grib-cpp/archive/refs/tags/v0.3.0.tar.gz"
-  sha256 "02032bbd90ef06a3f5f35f2a5dfa3755ef1ded4bf388d99b9583efab1f751420"
+  url "https://github.com/Reddimus/grib-cpp/archive/refs/tags/v0.3.1.tar.gz"
+  sha256 "96c13297ce9143055446e7a57c186133b1cd820d1f77b71a747d516ef9a70370"
   license "MIT"
   head "https://github.com/Reddimus/grib-cpp.git", branch: "main"
 
@@ -81,7 +81,10 @@ class GribCpp < Formula
       }
     CPP
 
-    system "cmake", "-S", testpath, "-B", testpath/"build", "-DCMAKE_PREFIX_PATH=#{prefix}"
+    args = ["-DCMAKE_PREFIX_PATH=#{prefix}"]
+    # Homebrew's Linux test environment treats its lib directory as implicit.
+    args << "-DCMAKE_BUILD_RPATH=#{HOMEBREW_PREFIX}/lib" if OS.linux?
+    system "cmake", "-S", testpath, "-B", testpath/"build", *args
     system "cmake", "--build", testpath/"build"
     system testpath/"build/test_app"
   end
