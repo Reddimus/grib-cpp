@@ -17,8 +17,9 @@ MEMFS, and libaec archives plus upstream licenses. Keep static/MEMFS builds;
 do not add NCEPLIBS-g2c or wgrib2. Python is build-only.
 
 Run offline fixture tests, relocated installed/FetchContent consumers, and
-live examples when feeds are available. CI covers Linux and macOS; Windows
-is unsupported. Merge passing PRs before signed release tags.
+live examples when feeds are available. CI covers Linux, macOS and Windows.
+See CONTRIBUTING.md for Windows 11 and Ubuntu on WSL 2 build instructions.
+Merge passing PRs before signed release tags.
 
 ## Pre-release council
 

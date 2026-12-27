@@ -78,9 +78,12 @@ parameter vocabularies:
 | Linux `x86_64` | GCC 13+ / Clang 18+ | Primary (CI verified) | Full tests, consumers, ASan/UBSan, TSan, `clang-tidy`, Clang 19 libFuzzer replay, benchmarks |
 | Linux `arm64` | GCC 13+ / Clang 18+ | Primary (CI verified) | Native `ubuntu-24.04-arm` build and test suite |
 | macOS `arm64` / `x86_64` | AppleClang / Homebrew LLVM | Primary (CI verified) | Full tests, relocated consumers, Homebrew formula (`Formula/grib-cpp.rb`) |
-| Windows `x64` | MSVC + vcpkg manifest | Experimental (CI) | Wired via root `vcpkg.json` manifest mode and `ports/grib-cpp/` |
+| Windows 11+ `x64` | MSVC + vcpkg manifest | CI verified | Build with Ninja and the root `vcpkg.json` manifest |
+| Ubuntu on WSL 2 `x86_64` | GCC + Ninja | Tested on Ubuntu 26.04 | Build in the Linux filesystem with the Ubuntu dependencies below |
 
 ## Build and test
+
+[Build and test from source on Windows 11 or Ubuntu under WSL 2](CONTRIBUTING.md#windows-11-and-ubuntu-on-wsl).
 
 Install CMake 3.31+, a C++23 compiler, Python 3 (build-only for ecCodes MEMFS
 embedding), libcurl 7.85+ (with thread-safe `curl_global_init`), OpenJPEG,
