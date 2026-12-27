@@ -36,6 +36,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   corrected the installed `find_package(grib ...)` package name in
   `SECURITY.md` and `.github/workflows/release.yml`.
 
+### Documentation
+
+- Add separate build and test instructions for native Windows 11 x64 and
+  Ubuntu 24.04 or 26.04 on WSL 2 in `CONTRIBUTING.md`.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added
